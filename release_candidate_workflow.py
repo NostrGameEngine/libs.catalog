@@ -10,7 +10,8 @@ import sys
 from release_train import (
     CATALOG, ORG, VERSION, TrainError, align_catalog_pins, api, branch_sha, catalog_pin_bindings,
     catalog_version_owners, central_has_any, encode, git_tag_sha, load_manifest, local_catalog_path,
-    missing_staging_artifacts, native_version_preflight, published_source_sha, read_catalog, repo_path, version_core,
+    missing_staging_artifacts, native_version_preflight, published_source_sha, read_catalog, repo_path,
+    require_candidate_staging_credentials, version_core,
 )
 
 
@@ -134,11 +135,13 @@ def promote(request):
     stage_id = request["request"].removesuffix("-promote") + "-stage"
     runs = api(repo_path(repo, f"actions/workflows/{REPO_WORKFLOW}/runs?event=workflow_dispatch"
                               f"&branch={encode(tag)}&head_sha={sha}&per_page=100"))["workflow_runs"]
-    if (git_tag_sha(repo, tag) != sha or not any(
+    successful_run = next((run for run in runs if
             run["display_title"] == f"Candidate {stage_id}" and run["event"] == "workflow_dispatch"
             and run["head_sha"] == sha and run["head_branch"] == tag
-            and run["status"] == "completed" and run["conclusion"] == "success" for run in runs)):
+            and run["status"] == "completed" and run["conclusion"] == "success"), None)
+    if git_tag_sha(repo, tag) != sha or successful_run is None:
         raise TrainError("No matching successful candidate exists")
+    require_candidate_staging_credentials(repo, successful_run)
     if missing_staging_artifacts(request["definition"]["artifacts"], request["version"]):
         raise TrainError("Candidate artifacts are missing from staging")
     api(repo_path(repo, "git/refs"), {"ref": f"refs/tags/{final}", "sha": sha})

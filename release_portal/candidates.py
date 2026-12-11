@@ -6,7 +6,7 @@ import time
 
 from release_train import (
     CATALOG, TrainError, api, branch_sha, central_has, encode, git_tag_sha, missing_staging_artifacts,
-    publisher_runs, read_catalog, repo_path, save_state, wait_for,
+    publisher_runs, read_catalog, repo_path, require_candidate_staging_credentials, save_state, wait_for,
 )
 
 
@@ -94,6 +94,7 @@ def execute_candidate(config, path, state, timeout, *, promote=False, progress):
         if not promote:
             run = wait_run(repo, REPO_WORKFLOW, f"Candidate {request}", candidate_tag, deadline,
                            lambda run_id: progress(repo, "staging", run_id))
+            require_candidate_staging_credentials(repo, run)
             sha = git_tag_sha(repo, candidate_tag)
             if run["head_sha"] != sha or not re.fullmatch(r"[a-f0-9]{40}", sha):
                 raise TrainError(f"{repo}: candidate workflow did not run at the candidate tag")

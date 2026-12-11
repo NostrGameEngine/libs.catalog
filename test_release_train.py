@@ -17,12 +17,23 @@ from release_train import (
     artifact_paths, baseline_artifacts,
     build_plan, catalog_coverage_issues, catalog_pin_bindings, central_has, central_has_any,
     execute, load_manifest, locked_state, missing_staging_artifacts, native_version_preflight, order_repositories,
-    save_state, show_plan, update_versions, version_core, wait_for, workflow_blocker,
+    require_candidate_staging_credentials, save_state, show_plan, update_versions, version_core, wait_for, workflow_blocker,
 )
 from release_train_workflow import record_publication, validated_request
 
 
 class PublisherWorkflowTest(unittest.TestCase):
+    def test_candidate_requires_credentials_check_on_its_exact_attempt(self):
+        run = {"id": 12345, "run_attempt": 2}
+        step = {"name": "Staging credentials configured", "conclusion": "skipped"}
+        jobs = {"jobs": [{"name": "NGE staging credentials", "conclusion": "success", "steps": [step]}]}
+        with mock.patch("release_train.api", return_value=jobs) as fetch:
+            with self.assertRaisesRegex(TrainError, "promotion is blocked"):
+                require_candidate_staging_credentials("bech32", run)
+            step["conclusion"] = "success"
+            require_candidate_staging_credentials("bech32", run)
+            fetch.assert_called_with("/repos/NostrGameEngine/bech32/actions/runs/12345/attempts/2/jobs?per_page=100")
+
     def test_publisher_rejects_other_workflows_and_refs_before_accessing_github(self):
         approved = dict(GITHUB_REPOSITORY="NostrGameEngine/libs.catalog", GITHUB_REF="refs/heads/main",
                         GITHUB_WORKFLOW_REF="NostrGameEngine/libs.catalog/.github/workflows/dispatch-release-train.yml@refs/heads/main")

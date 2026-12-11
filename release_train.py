@@ -257,6 +257,18 @@ def published_source_sha(repo, definition, release):
     return parent
 
 
+def require_candidate_staging_credentials(repo, run):
+    """A skipped publisher is not proof of staging, even if old artifacts exist."""
+    jobs = api(repo_path(repo, f"actions/runs/{run['id']}/attempts/{run.get('run_attempt', 1)}/jobs?per_page=100"))
+    if not any(
+        job.get("name") == "NGE staging credentials" and job.get("conclusion") == "success"
+        and any(step.get("name") == "Staging credentials configured" and step.get("conclusion") == "success"
+                for step in (job.get("steps") or []))
+        for job in jobs["jobs"]
+    ):
+        raise TrainError(f"{repo}: release candidate was skipped or did not verify staging credentials; promotion is blocked")
+
+
 def publisher_runs(repo, workflow, tag, sha):
     runs = api(repo_path(repo, f"actions/workflows/{encode(workflow)}/runs"
                               f"?event=release&head_sha={sha}&per_page=100"))["workflow_runs"]
