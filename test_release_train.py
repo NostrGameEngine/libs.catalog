@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import stat
+import subprocess
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
@@ -90,6 +91,49 @@ class ReleasePlanTest(unittest.TestCase):
                 execute(path, json.loads(path.read_text()), 10)
             self.assertTrue(all(len(call.args) == 1 for call in request.call_args_list))
             self.assertEqual(42, json.loads(path.read_text())["progress"]["ngengine"]["run"])
+
+    def test_explicit_github_dispatch_rejection_can_resume_after_correction(self):
+        commit, catalog = "a" * 40, "b" * 40
+        row = dict(repo="ngengine", decision="release", branch="next2", head=commit,
+                   proposed="0.3.0", workflow="release-train.yml")
+        identity = "0123abcdef45-ngengine"
+        for status in (401, 403, 404, 422, 502):
+            with self.subTest(status=status), TemporaryDirectory() as directory:
+                path = Path(directory) / "train.json"
+                previous = dict(identity="0123abcdef45-nge-platforms", finished=True)
+                state = dict(id="0123abcdef45", plan={"repositories": [row]}, catalog=catalog,
+                             progress={"nge-platforms": previous})
+
+                def reject(command, **kwargs):
+                    pending = json.loads(path.read_text())["progress"]
+                    self.assertEqual(identity, pending["ngengine"]["identity"])
+                    self.assertEqual(identity, json.loads(kwargs["input"])["inputs"]["train_id"])
+                    return subprocess.CompletedProcess(command, 1, "", f"gh: dispatch error (HTTP {status})\n")
+
+                with mock.patch("release_train.branch_sha", return_value=commit), \
+                        mock.patch("release_train.subprocess.run", side_effect=reject) as request, \
+                        self.assertRaisesRegex(TrainError, fr"HTTP {status}"):
+                    execute(path, state, 10)
+                request.assert_called_once()
+                saved = json.loads(path.read_text())
+                self.assertEqual(previous, saved["progress"]["nge-platforms"])
+                self.assertEqual(catalog, saved["catalog"])
+                self.assertEqual(status == 502, "ngengine" in saved["progress"])
+
+                def stop_at_first_request(url, payload=None):
+                    if status == 502:
+                        self.assertIsNone(payload)
+                        self.assertIn("/release-train.yml/runs?", url)
+                    else:
+                        self.assertTrue(url.endswith("/dispatch-release-train.yml/dispatches"))
+                        self.assertEqual(identity, payload["inputs"]["train_id"])
+                    raise TimeoutError("end of test")
+
+                with mock.patch("release_train.branch_sha", return_value=commit), \
+                        mock.patch("release_train.api", side_effect=stop_at_first_request) as request, \
+                        self.assertRaisesRegex(TimeoutError, "end of test"):
+                    execute(path, saved, 10)
+                request.assert_called_once()
 
     def test_dependencies_release_before_consumers_and_are_not_duplicated(self):
         manifest = {"engine": {"pin_keys": ["alpha", "beta"]},
