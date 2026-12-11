@@ -97,14 +97,28 @@ def load_manifest(path):
     return cfg
 
 
-def order_repositories(repositories, root):
-    ordered, active, done = [], set(), set()
-    version_owners = {}
+def catalog_version_owners(repositories):
+    owners = {}
     for repo, definition in repositories.items():
         for key in definition.get("catalog_keys", []):
-            if key in version_owners:
+            if key in owners:
                 raise TrainError(f"Catalog key {key} has more than one release owner")
-            version_owners[key] = repo
+            owners[key] = repo
+    return owners
+
+
+def repository_dependencies(repo, definition, owners):
+    dependencies = set(definition.get("depends_on", []))
+    for key in catalog_pin_bindings(definition).values():
+        if key not in owners:
+            raise TrainError(f"{repo}: catalog pin {key} has no release owner")
+        dependencies.add(owners[key])
+    return dependencies
+
+
+def order_repositories(repositories, root):
+    ordered, active, done = [], set(), set()
+    owners = catalog_version_owners(repositories)
 
     def visit(repo):
         if repo in active:
@@ -114,13 +128,7 @@ def order_repositories(repositories, root):
         if repo not in repositories:
             raise TrainError(f"Missing dependency repository {repo}")
         active.add(repo)
-        definition = repositories[repo]
-        dependencies = set(definition.get("depends_on", []))
-        for key in [*definition.get("pin_keys", []), *definition.get("pin_aliases", {}).values()]:
-            if key not in version_owners:
-                raise TrainError(f"{repo}: catalog pin {key} has no release owner")
-            dependencies.add(version_owners[key])
-        for dependency in sorted(dependencies):
+        for dependency in sorted(repository_dependencies(repo, repositories[repo], owners)):
             visit(dependency)
         active.remove(repo)
         done.add(repo)
@@ -395,25 +403,38 @@ def build_plan(cfg, batch, overrides):
     catalog = branch_sha(CATALOG, "main")
     catalog_versions = read_catalog(catalog)
     projected = dict(catalog_versions)
+    owners = catalog_version_owners(repositories)
+    unavailable = set()
     blockers = []
     for row in rows:
+        repo = row["repo"]
         if row["decision"] == "skip":
             missing = [key for key in row["catalog_keys"] if catalog_versions.get(key) != row["previous"]]
             if missing:
-                blockers.append(f"{row['repo']}: reconcile {', '.join(missing)} with the published {row['previous']}")
+                blockers.append(f"{repo}: reconcile {', '.join(missing)} with the published {row['previous']}")
                 row["reason"] += f"; catalog out of date ({', '.join(missing)})"
+                unavailable.add(repo)
+        elif row["decision"] == "blocked":
+            unavailable.add(repo)
         elif row["decision"] == "release":
+            definition = repositories[repo]
+            unresolved = sorted(repository_dependencies(repo, definition, owners) & unavailable)
+            if unresolved:
+                row.update(decision="waiting", reason=f"Waiting for {', '.join(unresolved)}")
+                unavailable.add(repo)
+                continue
             try:
-                preview_catalog_pins(row["repo"], repositories[row["repo"]], row["head"], projected)
+                preview_catalog_pins(repo, definition, row["head"], projected)
             except TrainError as error:
                 row.update(decision="blocked", reason=f"Catalog alignment would fail: {error}")
+                unavailable.add(repo)
                 continue
             projected.update({key: row["proposed"] for key in row["catalog_keys"]})
     return dict(batch=batch, catalog=catalog, repositories=rows, blockers=blockers)
 
 
 def plan_is_blocked(plan):
-    return bool(plan.get("blockers")) or any(row["decision"] == "blocked" for row in plan["repositories"])
+    return bool(plan.get("blockers")) or any(row["decision"] in ("blocked", "waiting") for row in plan["repositories"])
 
 
 def show_plan(plan):
