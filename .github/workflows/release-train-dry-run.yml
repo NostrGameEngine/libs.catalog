@@ -33,10 +33,10 @@ jobs:
       - name: Test release planning and dispatch guards
         run: python3 -m unittest -v
       - name: Inspect public releases without dispatching
-        if: github.event_name == 'workflow_dispatch'
+        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_TOKEN: ${{ github.token }}
-          TRAIN_VERSION: ${{ inputs.version }}
+          TRAIN_VERSION: ${{ inputs.version || '0.3.0' }}
         run: |
           set -o pipefail
           python3 release_train.py --dry-run -- "$TRAIN_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"

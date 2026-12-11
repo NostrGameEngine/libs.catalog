@@ -3,7 +3,7 @@ import io
 import unittest
 from unittest import mock
 
-from release_train import TrainError, artifact_paths, build_plan, execute, order_repositories, show_plan
+from release_train import TrainError, artifact_paths, build_plan, execute, order_repositories, show_plan, version_core
 from release_train_workflow import update_versions, validated_request
 
 
@@ -20,6 +20,12 @@ class ReleasePlanTest(unittest.TestCase):
     def test_marketplace_marker_only_requires_its_pom(self):
         self.assertEqual({"test/org/example/0.1.0/example-0.1.0.pom"},
                          artifact_paths("test.org:example:pom", "0.1.0"))
+
+    def test_calendar_and_fork_revision_versions_sort_numerically(self):
+        self.assertLess(version_core("2026-05-09"), version_core("2026-12-11"))
+        self.assertLess(version_core("0.24.1.nge9"), version_core("0.24.1.nge10"))
+        self.assertLess(version_core("1.7.5-nge2"), version_core("1.7.5-nge3"))
+        self.assertEqual(version_core("0.3"), version_core("0.3.0"))
 
     def test_dry_run_uses_read_only_and_marks_existing_as_skipped(self):
         cfg = {"root": "ngengine", "repositories": {

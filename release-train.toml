@@ -8,6 +8,8 @@ publisher_workflow = "main.yml"
 publisher_name = "Build NGE"
 branch = "next2"
 catalog_keys = ["ngengine"]
+pin_keys = ["angle", "basisUniversal", "box2d4j", "imagewebp", "libjglios", "mokavm", "nanosvgChicoryJava",
+    "ngePlatform", "nostr4j", "nostrads", "stbImage", "stbTruetype"]
 artifacts = ["org.ngengine:jme3-core", "org.ngengine:nge-core"]
 depends_on = [
     "angle-builder", "box2d4j", "image-webp-decoder", "jBasisUniversalDecoder",
@@ -19,7 +21,7 @@ depends_on = [
 publisher = "github-release"
 publisher_workflow = "build.yml"
 publisher_name = "Build and Publish"
-pin_keys = ["libdatachannelJava", "libjglios", "saferalloc"]
+pin_keys = ["libdatachannelJava", "libjglios", "mokavm", "saferalloc"]
 branch = "master"
 catalog_keys = ["ngePlatform"]
 artifacts = ["org.ngengine:nge-platform-common", "org.ngengine:nge-platform-jvm",
@@ -145,6 +147,7 @@ publisher_workflow = "maven-release.yml"
 publisher_name = "Maven Central Release"
 branch = "master"
 catalog_keys = ["nanosvgChicoryJava"]
+pin_keys = ["chicory"]
 artifacts = ["org.ngengine:nanosvg-chicory-java"]
 depends_on = ["chicory"]
 

@@ -199,7 +199,31 @@ def publish_leaf():
                          "--title", f"Align catalog versions for {version}",
                          "--body", f"Release train {identity}. Import catalog revision {payload['catalog_sha']}.")
         status = api(repo_path(repo, f"pulls/{pr.rsplit('/', 1)[-1]}"))
-        run_command("gh", "pr", "merge", pr, "--repo", repo_full, "--auto", "--squash",
+
+        def healthy_checks():
+            state = api(repo_path(repo, f"pulls/{status['number']}"))
+            if state["state"] != "open" or state["head"]["sha"] != status["head"]["sha"]:
+                raise TrainError("Catalog PR changed or closed during validation")
+            workflow = encode(definition["publisher_workflow"])
+            runs = api(repo_path(repo, f"actions/workflows/{workflow}/runs?event=pull_request"
+                                     f"&head_sha={status['head']['sha']}&per_page=1"))["workflow_runs"]
+            if not runs or runs[0]["status"] != "completed":
+                return False
+            if runs[0]["conclusion"] != "success":
+                raise TrainError(f"Catalog CI failed; review {runs[0]['html_url']}")
+            checks = api(repo_path(repo, f"commits/{status['head']['sha']}/check-runs?per_page=100"))
+            # No checks or a truncated response must not be interpreted as a passing suite.
+            if not checks["total_count"] or checks["total_count"] > len(checks["check_runs"]):
+                return False
+            terminal = [check for check in checks["check_runs"] if check["status"] == "completed"]
+            if any(check["conclusion"] not in ("success", "neutral", "skipped") for check in terminal):
+                raise TrainError(f"Catalog CI failed; review {pr}")
+            return (len(terminal) == len(checks["check_runs"])
+                    and any(check["conclusion"] == "success" for check in terminal))
+
+        wait_for(healthy_checks, time.monotonic() + 4200, f"{repo} catalog PR checks")
+        # GitHub branch rules still apply. Do not select --admin or bypass reviews.
+        run_command("gh", "pr", "merge", pr, "--repo", repo_full, "--squash",
                     "--match-head-commit", status["head"]["sha"])
 
         def merged():

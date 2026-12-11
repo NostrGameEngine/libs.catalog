@@ -153,13 +153,18 @@ def read_catalog(ref):
 
 
 def version_core(value):
+    # ANGLE uses calendar versions, while forked libraries use a local NGE revision.
+    calendar = re.fullmatch(r"(\d{4})-(\d{2})-(\d{2})", value)
+    if calendar:
+        return tuple(int(field) for field in calendar.groups()), 0
     match = re.match(r"[0-9]+(?:\.[0-9]+)*", value)
     if not match:
         raise TrainError(f"Cannot compare version {value}")
     fields = [int(x) for x in match.group().split(".")]
     while len(fields) > 1 and fields[-1] == 0:
         fields.pop()
-    return fields
+    revision = re.fullmatch(r"[.-]nge(\d+)", value[match.end():], re.IGNORECASE)
+    return tuple(fields), int(revision[1]) if revision else 0
 
 
 def build_plan(cfg, batch, overrides):
