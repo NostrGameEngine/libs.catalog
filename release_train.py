@@ -234,6 +234,10 @@ def build_plan(cfg, batch, overrides):
         if not api(repo_path(repo, f"actions/workflows/{encode(row['workflow'])}"), optional=True):
             row["reason"] = "Release workflow is not installed"
             continue
+        if not api(repo_path(repo, f"contents/.github/workflows/{encode(row['workflow'])}"
+                                   f"?ref={row['head']}"), optional=True):
+            row["reason"] = "Release workflow is absent on the configured release branch"
+            continue
         row.update(decision="release", reason=f"{row['ahead']} new commit(s)")
     catalog = branch_sha(CATALOG, "main")
     catalog_versions = read_catalog(catalog)
@@ -432,6 +436,8 @@ def main():
     if not args.execute:
         show_plan(build_plan(load_manifest(args.manifest), args.batch, overrides))
         return
+    if not os.environ.get("GH_TOKEN"):
+        parser.error("Set GH_TOKEN to the dedicated catalog Actions credential before using --execute")
     with locked_state(args.state):
         if args.state.exists():
             state = json.loads(args.state.read_text())
