@@ -39,6 +39,12 @@ class TrainError(RuntimeError):
     pass
 
 
+class GitHubRequestError(TrainError):
+    def __init__(self, message, status=None):
+        super().__init__(message)
+        self.status = status
+
+
 def api(path, payload=None, *, optional=False, method="POST"):
     public_header_read = payload is None and re.fullmatch(re.escape(RTC_PUBLIC_HEADER) + r"[a-f0-9]{40}", path)
     if not path.startswith("/repos/" + ORG + "/") and not public_header_read:
@@ -58,9 +64,12 @@ def api(path, payload=None, *, optional=False, method="POST"):
                 raise
             time.sleep(2 ** (attempt + 1))
     if result.returncode:
-        if optional and "HTTP 404" in result.stderr:
+        details = result.stderr.strip()
+        response = re.search(r"^gh: (?:[^\n]* \(HTTP ([0-9]{3})\)|HTTP ([0-9]{3}))\Z", details, re.MULTILINE)
+        status = int(response[1] or response[2]) if response else None
+        if optional and status == 404:
             return None
-        raise TrainError(result.stderr.strip() or f"GitHub request failed: {path}")
+        raise GitHubRequestError(details or f"GitHub request failed: {path}", status)
     return json.loads(result.stdout) if result.stdout.strip() else None
 
 
@@ -535,13 +544,22 @@ def execute(path, state, timeout):
             # Persist dispatch intent before the API call. Never automatically repeat an ambiguous dispatch.
             save_state(path, state)
             # The server token is installed on the catalog only. This short-lived relay cannot edit source code.
-            result = api(repo_path(CATALOG, "actions/workflows/dispatch-release-train.yml/dispatches"), {
-                "ref": "main", "inputs": {
-                    "repository": repo,
-                    "train_id": identity, "version": row["proposed"], "source_sha": row["head"],
-                    "catalog_sha": record["catalog_sha"],
-                },
-            })
+            try:
+                result = api(repo_path(CATALOG, "actions/workflows/dispatch-release-train.yml/dispatches"), {
+                    "ref": "main", "inputs": {
+                        "repository": repo,
+                        "train_id": identity, "version": row["proposed"], "source_sha": row["head"],
+                        "catalog_sha": record["catalog_sha"],
+                    },
+                })
+            except GitHubRequestError as error:
+                if error.status in (401, 403, 404, 422):
+                    # The dispatch endpoint rejected this request before accepting a workflow run.
+                    # Reset only this intent, and require a new operator invocation after correction.
+                    del state["progress"][repo]
+                    save_state(path, state)
+                    raise TrainError(f"{repo}: dispatch rejected ({error}); correct the cause and resume") from error
+                raise
             if result and result.get("workflow_run_id"):
                 record["relay_run"] = result["workflow_run_id"]
                 save_state(path, state)

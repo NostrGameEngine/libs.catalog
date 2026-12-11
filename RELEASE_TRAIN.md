@@ -98,8 +98,11 @@ state file; run just one train at a time.
 
 A dispatch intent is persisted before any write. If the response is lost,
 the scheduler searches for the existing run by its unique train identifier
-instead of dispatching it twice. It stops on a failed publisher or unverified
-catalog update. Do not delete the state file to retry a partial release:
+instead of dispatching it twice. If GitHub explicitly rejects the dispatch
+with an authentication, permission, missing workflow, or validation error,
+correct the cause and resume using the same state file. The train stops on a
+failed publisher or unverified catalog update. Do not delete the state file
+to retry a partial release:
 inspect the existing tag, publication and run first. The next repository only
 starts after both the exact Maven artifacts and the updated catalog pins exist.
 The publisher must succeed for that exact tag and commit; a successful run for
