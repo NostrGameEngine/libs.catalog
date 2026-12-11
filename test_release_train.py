@@ -1,0 +1,68 @@
+import contextlib
+import io
+import unittest
+from unittest import mock
+
+from release_train import TrainError, artifact_paths, build_plan, execute, order_repositories, show_plan
+from release_train_workflow import update_versions, validated_request
+
+
+class ReleasePlanTest(unittest.TestCase):
+    def test_dependencies_release_before_consumers_and_are_not_duplicated(self):
+        manifest = {"engine": {"depends_on": ["A", "B"]}, "A": {"depends_on": ["B"]}, "B": {}}
+        self.assertEqual(["B", "A", "engine"], order_repositories(manifest, "engine"))
+
+    def test_malformed_graph_fails_closed(self):
+        for manifest in ({"A": {"depends_on": ["B"]}}, {"A": {"depends_on": ["A"]}}):
+            with self.assertRaises(TrainError):
+                order_repositories(manifest, "A")
+
+    def test_marketplace_marker_only_requires_its_pom(self):
+        self.assertEqual({"test/org/example/0.1.0/example-0.1.0.pom"},
+                         artifact_paths("test.org:example:pom", "0.1.0"))
+
+    def test_dry_run_uses_read_only_and_marks_existing_as_skipped(self):
+        cfg = {"root": "ngengine", "repositories": {
+            "ngengine": {"branch": "next2", "artifacts": ["org.ngengine:nge-core"], "catalog_keys": ["ngengine"]}
+        }}
+        with mock.patch("release_train.branch_sha", return_value="a" * 40), \
+                mock.patch("release_train.git_tag_sha", return_value="a" * 40), \
+                mock.patch("release_train.central_has", return_value=True), \
+                mock.patch("release_train.api", return_value={"tag_name": "0.2.0"}) as api:
+            plan = build_plan(cfg, "0.3.0", {})
+        self.assertTrue(all(len(call.args) == 1 for call in api.call_args_list))
+        line, = plan["repositories"]
+        self.assertEqual("skip", line["decision"])
+        self.assertEqual("0.2.0", line["proposed"])
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            show_plan(plan)
+        self.assertIn("No new commits", output.getvalue())
+
+    def test_execute_never_dispatches_a_plan_with_blockers(self):
+        state = {"plan": {"repositories": [{"decision": "blocked"}]}}
+        with mock.patch("release_train.api") as api, self.assertRaises(TrainError):
+            execute(None, state, 10)
+        api.assert_not_called()
+
+    def test_relay_does_not_accept_unregistered_repositories_or_shell_input(self):
+        request = dict(RELEASE_REPOSITORY="nge-platforms", RELEASE_TRAIN_ID="0123abcdef45-nge-platforms",
+                       RELEASE_VERSION="0.3.0", SOURCE_SHA="a" * 40, CATALOG_SHA="b" * 40)
+        self.assertEqual("nge-platforms", validated_request(request)[0])
+        for change in ({"RELEASE_REPOSITORY": "unregistered"},
+                       {"RELEASE_VERSION": "0.3.0\nmalformed"},
+                       {"SOURCE_SHA": "HEAD"}):
+            with self.assertRaises(TrainError):
+                validated_request(request | change)
+
+    def test_receipt_updates_only_version_values_and_preserves_comments(self):
+        source = '[versions]\nngePlatform = "0.2.6" # Stable\nother = "8.0.0"\n\n[libraries]\nx = "x:y:1"\n'
+        self.assertEqual(source.replace("0.2.6", "0.3.0"), update_versions(source, ["ngePlatform"], "0.3.0"))
+        with self.assertRaises(TrainError):
+            update_versions(source, ["ngePlatform"], "0.2.5")
+        with self.assertRaises(TrainError):
+            update_versions(source, ["ngePlatformSnapshot"], "0.3.0")
+
+
+if __name__ == "__main__":
+    unittest.main()

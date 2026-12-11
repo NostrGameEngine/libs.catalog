@@ -1,0 +1,174 @@
+# Release graph scoped to the artifacts consumed by NG Engine Next 2.
+# Existing external dependencies are resolved by the builds, never released by the train.
+root = "ngengine"
+
+[repositories.ngengine]
+publisher = "github-release"
+publisher_workflow = "main.yml"
+publisher_name = "Build NGE"
+branch = "next2"
+catalog_keys = ["ngengine"]
+artifacts = ["org.ngengine:jme3-core", "org.ngengine:nge-core"]
+depends_on = [
+    "angle-builder", "box2d4j", "image-webp-decoder", "jBasisUniversalDecoder",
+    "libJGLIOS", "mokavm", "nanosvg-chicory-java", "nge-platforms",
+    "nostr4j", "nostrads", "stb-image", "stb-truetype"
+]
+
+[repositories.nge-platforms]
+publisher = "github-release"
+publisher_workflow = "build.yml"
+publisher_name = "Build and Publish"
+pin_keys = ["libdatachannelJava", "libjglios", "saferalloc"]
+branch = "master"
+catalog_keys = ["ngePlatform"]
+artifacts = ["org.ngengine:nge-platform-common", "org.ngengine:nge-platform-jvm",
+    "org.ngengine:nge-platform-android:aar", "org.ngengine:nge-platform-ios",
+    "org.ngengine:nge-platform-teavm", "org.ngengine:nge-platform-json-lib"]
+# MokaVM is used only for the two affected WasmGC verification suites.
+depends_on = ["libdatachannel-java", "libJGLIOS", "mokavm", "saferalloc"]
+
+[repositories.nostr4j]
+publisher = "github-release"
+publisher_workflow = "build.yml"
+publisher_name = "Build and Publish"
+branch = "master"
+catalog_keys = ["nostr4j"]
+artifacts = ["org.ngengine:nostr4j", "org.ngengine:nostr4j-turn-server"]
+depends_on = ["bech32", "bolt11", "lnurl4j", "nge-platforms"]
+
+[repositories.nostrads]
+publisher = "github-release"
+publisher_workflow = "build.yml"
+publisher_name = "Build and Publish"
+branch = "master"
+catalog_keys = ["nostrads"]
+artifacts = ["org.ngengine:nostrads"]
+depends_on = ["nostr4j"]
+
+[repositories.bech32]
+publisher = "github-release"
+publisher_workflow = "build.yml"
+publisher_name = "Build and Publish"
+branch = "master"
+catalog_keys = ["bech32"]
+artifacts = ["org.ngengine:bech32"]
+
+[repositories.bolt11]
+publisher = "github-release"
+publisher_workflow = "build.yml"
+publisher_name = "Build and Publish"
+branch = "master"
+catalog_keys = ["bolt11"]
+artifacts = ["org.ngengine:bolt11"]
+depends_on = ["bech32"]
+
+[repositories.lnurl4j]
+publisher = "github-release"
+publisher_workflow = "build.yml"
+publisher_name = "Build and Publish"
+branch = "master"
+catalog_keys = ["lnurl", "lnurl4j"]
+artifacts = ["org.ngengine:lnurl4j"]
+depends_on = ["bech32"]
+
+[repositories.angle-builder]
+publisher = "github-release"
+publisher_workflow = "build.yml"
+publisher_name = "angle-natives-build"
+branch = "master"
+catalog_keys = ["angle"]
+artifacts = ["org.ngengine:angle-natives"]
+
+[repositories.box2d4j]
+publisher = "github-release"
+publisher_workflow = "ci.yml"
+publisher_name = "Build, Test and Publish"
+branch = "master"
+catalog_keys = ["box2d4j"]
+artifacts = ["org.ngengine:box2d4j"]
+
+[repositories.chicory]
+branch = "main"
+catalog_keys = ["chicory"]
+artifacts = ["org.ngengine.chicory:runtime", "org.ngengine.chicory:wasm"]
+baseline_tag = "1.7.5-nge2"
+
+[repositories.image-webp-decoder]
+publisher = "github-release"
+publisher_workflow = "release.yml"
+publisher_name = "Release"
+branch = "master"
+catalog_keys = ["imagewebp"]
+artifacts = ["org.ngengine:image-webp-decoder"]
+
+[repositories.jBasisUniversalDecoder]
+publisher = "github-release"
+publisher_workflow = "release.yml"
+publisher_name = "Release"
+branch = "master"
+catalog_keys = ["basisUniversal"]
+artifacts = ["org.ngengine.basis:jbasis-universal-decoder", "org.ngengine.basis:basis-gradle-plugin"]
+baseline_tag = "0.1"
+
+[repositories.libdatachannel-java]
+branch = "master"
+catalog_keys = ["libdatachannelJava"]
+artifacts = ["org.ngengine:libdatachannel-java", "org.ngengine:libdatachannel-java-arch-detect",
+    "org.ngengine:libdatachannel-java-android:aar", "org.ngengine:libdatachannel-java-ios"]
+
+[repositories.libJGLIOS]
+publisher = "github-release"
+publisher_workflow = "build-and-publish.yml"
+publisher_name = "Build and Publish"
+branch = "master"
+catalog_keys = ["libjglios"]
+artifacts = ["org.ngengine:libjglios-core-ios", "org.ngengine:libjglios-gradle-plugin",
+    "org.ngengine:libjglios-angle-ios", "org.ngengine:libjglios-gles-ios",
+    "org.ngengine:libjglios-openal-ios", "org.ngengine:libjglios-sdl3-ios"]
+
+[repositories.mokavm]
+publisher = "github-release"
+publisher_workflow = "publish.yml"
+publisher_name = "Publish MokaVM"
+branch = "master"
+catalog_keys = ["mokavm"]
+artifacts = ["org.ngengine:mokavm-core", "org.ngengine:mokavm-classlib", "org.ngengine:mokavm-tooling",
+    "org.ngengine:mokavm-jso", "org.ngengine:mokavm-jso-apis", "org.ngengine:mokavm-junit",
+    "org.ngengine.mokavm:org.ngengine.mokavm.gradle.plugin:pom"]
+
+[repositories.nanosvg-chicory-java]
+publisher = "github-release"
+publisher_workflow = "maven-release.yml"
+publisher_name = "Maven Central Release"
+branch = "master"
+catalog_keys = ["nanosvgChicoryJava"]
+artifacts = ["org.ngengine:nanosvg-chicory-java"]
+depends_on = ["chicory"]
+
+[repositories.saferalloc]
+publisher = "github-release"
+publisher_workflow = "release.yml"
+publisher_name = "publish-release"
+branch = "master"
+catalog_keys = ["saferalloc"]
+artifacts = ["org.ngengine:saferalloc", "org.ngengine:saferalloc-natives-android:aar",
+    "org.ngengine:saferalloc-natives-ios", "org.ngengine:saferalloc-natives-linux-aarch64",
+    "org.ngengine:saferalloc-natives-linux-x86_64", "org.ngengine:saferalloc-natives-macos-aarch64",
+    "org.ngengine:saferalloc-natives-macos-x86_64", "org.ngengine:saferalloc-natives-windows-x86_64"]
+
+[repositories.stb-image]
+publisher = "github-release"
+publisher_workflow = "release.yml"
+publisher_name = "Build"
+branch = "master"
+catalog_keys = ["stbImage"]
+artifacts = ["org.ngengine:stb-image"]
+
+[repositories.stb-truetype]
+publisher = "github-release"
+publisher_workflow = "build.yml"
+publisher_name = "Build, test and publish"
+branch = "master"
+catalog_keys = ["stbTruetype"]
+artifacts = ["org.ngengine:stb-truetype"]

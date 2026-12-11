@@ -1,0 +1,71 @@
+name: Dispatch a release train repository
+run-name: Dispatch ${{ inputs.train_id }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Repository declared in release-train.toml
+        type: string
+        required: true
+      train_id:
+        description: Unique release train step identifier
+        type: string
+        required: true
+      version:
+        description: Stable version to publish
+        type: string
+        required: true
+      source_sha:
+        description: Inspected release branch head
+        type: string
+        required: true
+      catalog_sha:
+        description: Exact catalog revision to load
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  dispatch:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release-train-dispatch
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate and scope the request
+        id: request
+        env:
+          RELEASE_REPOSITORY: ${{ inputs.repository }}
+          RELEASE_TRAIN_ID: ${{ inputs.train_id }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CATALOG_SHA: ${{ inputs.catalog_sha }}
+        run: python3 release_train_workflow.py validate-dispatch
+      - name: Get a token scoped to the target repository
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_DISPATCH_APP_PRIVATE_KEY }}
+          owner: NostrGameEngine
+          repositories: ${{ steps.request.outputs.repository }}
+          permission-actions: write
+          permission-contents: read
+      - name: Dispatch the only allowed workflow
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          RELEASE_REPOSITORY: ${{ steps.request.outputs.repository }}
+          RELEASE_TRAIN_ID: ${{ inputs.train_id }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CATALOG_SHA: ${{ inputs.catalog_sha }}
+        run: python3 release_train_workflow.py dispatch

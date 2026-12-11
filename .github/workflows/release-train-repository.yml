@@ -1,0 +1,77 @@
+name: Prepare and start a verified repository release
+
+on:
+  workflow_call:
+    inputs:
+      train_id:
+        type: string
+        required: true
+      version:
+        type: string
+        required: true
+      source_sha:
+        type: string
+        required: true
+      catalog_sha:
+        type: string
+        required: true
+    secrets:
+      RELEASE_REPOSITORY_APP_CLIENT_ID:
+        required: true
+      RELEASE_REPOSITORY_APP_PRIVATE_KEY:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    environment: release-train-publish
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: NostrGameEngine/libs.catalog
+          ref: main
+          path: release-control
+          persist-credentials: false
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ inputs.source_sha }}
+          path: source
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate release and prepare approved catalog pin changes
+        id: prepare
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TRAIN_ID: ${{ inputs.train_id }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CATALOG_SHA: ${{ inputs.catalog_sha }}
+        run: python3 release-control/release_train_workflow.py prepare-leaf
+      - name: Mint a repository-scoped GitHub App token
+        id: token
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ secrets.RELEASE_REPOSITORY_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_REPOSITORY_APP_PRIVATE_KEY }}
+          owner: NostrGameEngine
+          repositories: ${{ steps.prepare.outputs.repository }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-actions: read
+      - name: Release the validated branch SHA using the repository publisher
+        env:
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          RELEASE_TRAIN_ID: ${{ inputs.train_id }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CATALOG_SHA: ${{ inputs.catalog_sha }}
+        run: python3 release-control/release_train_workflow.py publish-leaf

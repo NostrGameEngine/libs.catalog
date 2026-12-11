@@ -1,0 +1,66 @@
+# NGE release train
+
+Run the scheduler on a persistent host with Python 3.11+ and the GitHub CLI.
+An authenticated read-only plan never dispatches, creates a branch or tag, or publishes.
+
+```sh
+python3 release_train.py 0.3.0 --dry-run
+python3 release_train.py 0.3.0 --dry-run --version box2d4j=3.1.2
+```
+
+The manifest records audited internal dependencies of NG Engine Next 2, the
+release branch of each repository, and the Maven coordinates to verify. Review
+the graph whenever a repository adds or removes internal dependencies. External
+projects are not writable targets. Version families such as ANGLE and Box2D have
+their own numbering; give them explicit overrides rather than risking a downgrade.
+An unchanged repository retains the version of its last published and available tag.
+The dry run flags a missing adapter, a mismatched release branch or tag, a
+missing artifact, or a target version which cannot be safely used.
+
+## Trust and deployment
+
+* The server identity needs **Actions: write** on `libs.catalog` only, and the
+  ability to read the public repository metadata and run status. The short relay
+  validates the allowlist, branch and immutable SHA before dispatching just
+  `release-train.yml`. It does not publish or edit code.
+* `release-train-dispatch` in this repository uses a dedicated GitHub App
+  installed on the selected repositories with **Actions: write** and
+  **Contents: read**. Configure `RELEASE_DISPATCH_APP_CLIENT_ID` as a variable and
+  `RELEASE_DISPATCH_APP_PRIVATE_KEY` as an environment secret. No private key goes
+  on the scheduler.
+* The target's `release-train-publish` environment uses its repository-scoped
+  publisher App secret. Its token can create the narrow dependency-pin PR and
+  publish the checked tag. The known repository publisher still does the build,
+  signing and Maven deployment using its existing secrets. Do not give the app
+  a branch-protection bypass. Required PR checks and reviews still apply.
+* The target's receipt job only sees the result of its known stable release
+  workflow. `RELEASE_CATALOG_REPORT_TOKEN` can dispatch in this repository, not
+  edit source. The recorder verifies the tag, commit and Central files before
+  updating only the mapped stable keys. The scheduler retries reconciliation
+  after Maven replication if the first receipt was early.
+* Install wrapper files on the default branch and, if different, the configured
+  release branch. The wrapper rejects other refs. Keep both the control workflows
+  and their Python entry points under normal branch protection and review.
+* Before enabling a repository, audit its existing publisher and verify the
+  stable release reads the declared pins. A missing or nonstandard publication
+  path remains a blocker, not a reason to bypass release safeguards.
+
+## Starting and resuming a real train
+
+Only after reviewing the plan and enabling every target, use `--execute`
+and an explicit, durable `--state` file. The same arguments resume that train.
+The active process locks its state file; run just one train at a time.
+
+A dispatch intent is persisted before any write. If the response is lost,
+the scheduler searches for the existing run by its unique train identifier
+instead of dispatching it twice. It stops on a failed publisher or unverified
+catalog update. Do not delete the state file to retry a partial release:
+inspect the existing tag, publication and run first. The next repository only
+starts after both the exact Maven artifacts and the updated catalog pins exist.
+
+Do not use the real mode to validate this repository. Use the dry run and the
+unit tests instead:
+
+```sh
+python3 -m unittest -v
+```

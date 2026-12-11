@@ -1,0 +1,407 @@
+#!/usr/bin/env python3
+"""Plan or resume an NGE release train. Planning never makes API mutations."""
+
+import argparse
+import base64
+import contextlib
+import datetime
+import fcntl
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+
+ORG = "NostrGameEngine"
+CATALOG = "libs.catalog"
+CENTRAL = "https://repo.maven.apache.org/maven2"
+VERSION = re.compile(r"[0-9][0-9A-Za-z]*(?:[.-][0-9A-Za-z]+)*\Z")
+IDENTIFIER = re.compile(r"[A-Za-z0-9_.-]+\Z")
+
+
+class TrainError(RuntimeError):
+    pass
+
+
+def api(path, payload=None, *, optional=False, method="POST"):
+    if not path.startswith("/repos/" + ORG + "/"):
+        raise TrainError("Only NostrGameEngine repositories are allowed")
+    command = ["gh", "api", "-H", "X-GitHub-Api-Version: 2026-03-10", path]
+    request = None
+    if payload is not None:
+        command.extend(["--method", method, "--input", "-"])
+        request = json.dumps(payload)
+    result = subprocess.run(command, input=request, capture_output=True, text=True, timeout=60, check=False)
+    if result.returncode:
+        if optional and "HTTP 404" in result.stderr:
+            return None
+        raise TrainError(result.stderr.strip() or f"GitHub request failed: {path}")
+    return json.loads(result.stdout) if result.stdout.strip() else None
+
+
+def put_file(path, payload):
+    if path != repo_path(CATALOG, "contents/libs.versions.toml") or payload.get("branch") != "main":
+        raise TrainError("Catalog writes are restricted to libs.versions.toml on main")
+    return api(path, payload, method="PUT")
+
+
+def repo_path(repo, path):
+    if not IDENTIFIER.fullmatch(repo):
+        raise TrainError(f"Invalid repository: {repo}")
+    return f"/repos/{ORG}/{repo}/{path}"
+
+
+def encode(value):
+    return urllib.parse.quote(value, safe="")
+
+
+def load_manifest(path):
+    with path.open("rb") as stream:
+        cfg = tomllib.load(stream)
+    if not cfg.get("repositories") or cfg.get("root") not in cfg["repositories"]:
+        raise TrainError("The manifest must declare a root repository")
+    for repo, item in cfg["repositories"].items():
+        if not IDENTIFIER.fullmatch(repo):
+            raise TrainError(f"Invalid repository: {repo}")
+        if not item.get("branch") or not item.get("artifacts"):
+            raise TrainError(f"{repo}: branch and artifacts are required")
+        for coordinate in item["artifacts"]:
+            artifact_paths(coordinate, "0.0.0")
+    return cfg
+
+
+def order_repositories(repositories, root):
+    ordered, active, done = [], set(), set()
+
+    def visit(repo):
+        if repo in active:
+            raise TrainError(f"Dependency cycle includes {repo}")
+        if repo in done:
+            return
+        if repo not in repositories:
+            raise TrainError(f"Missing dependency repository {repo}")
+        active.add(repo)
+        for dependency in sorted(repositories[repo].get("depends_on", [])):
+            visit(dependency)
+        active.remove(repo)
+        done.add(repo)
+        ordered.append(repo)
+
+    visit(root)
+    return ordered
+
+
+def artifact_paths(coordinate, version):
+    parts = coordinate.split(":")
+    if len(parts) not in (2, 3) or any(not IDENTIFIER.fullmatch(x) or x in (".", "..") for x in parts):
+        raise TrainError(f"Invalid Maven coordinate: {coordinate}")
+    group, artifact = parts[:2]
+    extension = parts[2] if len(parts) == 3 else "jar"
+    stem = f"{group.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}"
+    return {f"{stem}.pom", f"{stem}.{extension}"}
+
+
+def central_has(coordinates, version):
+    for coordinate in coordinates:
+        for path in sorted(artifact_paths(coordinate, version)):
+            request = urllib.request.Request(f"{CENTRAL}/{path}", method="HEAD")
+            try:
+                with urllib.request.urlopen(request, timeout=20) as result:
+                    if not 200 <= result.status < 300:
+                        return False
+            except urllib.error.HTTPError as error:
+                if error.code == 404:
+                    return False
+                raise
+    return True
+
+
+def central_has_any(coordinates, version):
+    return any(central_has([coordinate.split(":")[0] + ":" + coordinate.split(":")[1] + ":pom"], version)
+               for coordinate in coordinates)
+
+
+def branch_sha(repo, branch):
+    return api(repo_path(repo, f"commits/{encode(branch)}"))["sha"]
+
+
+def git_tag_sha(repo, tag):
+    tag_ref = api(repo_path(repo, f"git/ref/tags/{encode(tag)}"))
+    target = tag_ref["object"]
+    while target["type"] == "tag":
+        target = api(repo_path(repo, f"git/tags/{target['sha']}"))["object"]
+    if target["type"] != "commit":
+        raise TrainError(f"{repo}: {tag} does not identify a commit")
+    return target["sha"]
+
+
+def read_catalog(ref):
+    data = api(repo_path(CATALOG, f"contents/libs.versions.toml?ref={encode(ref)}"))
+    return tomllib.loads(base64.b64decode(data["content"]).decode("utf-8"))["versions"]
+
+
+def version_core(value):
+    match = re.match(r"[0-9]+(?:\.[0-9]+)*", value)
+    if not match:
+        raise TrainError(f"Cannot compare version {value}")
+    fields = [int(x) for x in match.group().split(".")]
+    while len(fields) > 1 and fields[-1] == 0:
+        fields.pop()
+    return fields
+
+
+def build_plan(cfg, batch, overrides):
+    repositories = cfg["repositories"]
+    unknown = overrides.keys() - repositories.keys()
+    if unknown:
+        raise TrainError(f"Unknown version override: {', '.join(sorted(unknown))}")
+    rows = []
+    for repo in order_repositories(repositories, cfg["root"]):
+        item = repositories[repo]
+        branch = item["branch"]
+        row = dict(repo=repo, branch=branch, head=branch_sha(repo, branch), previous="–", proposed="–",
+                   decision="blocked", reason="", workflow=item.get("workflow", "release-train.yml"),
+                   artifacts=item["artifacts"], catalog_keys=item.get("catalog_keys", []),
+                   publisher_workflow=item.get("publisher_workflow"))
+        rows.append(row)
+        release = api(repo_path(repo, "releases/latest"), optional=True)
+        if release is None and not item.get("baseline_tag"):
+            row["reason"] = "No published release or audited baseline tag"
+            continue
+        tag = release["tag_name"] if release else item["baseline_tag"]
+        previous = tag.removeprefix("v")
+        row["previous"] = previous
+        if not VERSION.fullmatch(previous) or not central_has(item["artifacts"], previous):
+            row["reason"] = f"Last tag {tag} does not have all required Central artifacts"
+            continue
+        baseline = git_tag_sha(repo, tag)
+        row["baseline"] = baseline
+        if baseline == row["head"]:
+            row.update(proposed=previous, decision="skip", reason="No new commits since the published tag")
+            continue
+        comparison = api(repo_path(repo, f"compare/{baseline}...{row['head']}?per_page=1"))
+        row["ahead"] = comparison["ahead_by"]
+        if comparison["status"] != "ahead":
+            row["reason"] = "The release branch does not descend from the published tag"
+            continue
+        proposed = overrides.get(repo, batch)
+        row["proposed"] = proposed
+        if version_core(proposed) <= version_core(previous):
+            row["reason"] = "Version must increase; supply a repository-specific --version"
+            continue
+        if not item.get("catalog_keys"):
+            row["reason"] = "No stable catalog key is configured"
+            continue
+        if not item.get("publisher_workflow"):
+            row["reason"] = "No validated publication adapter for this repository"
+            continue
+        if api(repo_path(repo, f"git/ref/tags/{encode(proposed)}"), optional=True) or central_has_any(item["artifacts"], proposed):
+            row["reason"] = "Target version already exists"
+            continue
+        if not api(repo_path(repo, f"actions/workflows/{encode(row['workflow'])}"), optional=True):
+            row["reason"] = "Release workflow is not installed"
+            continue
+        row.update(decision="release", reason=f"{row['ahead']} new commit(s)")
+    return dict(batch=batch, catalog=branch_sha(CATALOG, "main"), repositories=rows)
+
+
+def show_plan(plan):
+    def cell(value):
+        return str(value).replace("|", "\\|").replace("\n", " ")
+    print("| # | Repository | Branch | Published | Target | Plan | Reason |")
+    print("|---|---|---|---|---|---|---|")
+    for i, row in enumerate(plan["repositories"], 1):
+        print("| " + " | ".join(cell(x) for x in (i, row["repo"], row["branch"], row["previous"],
+                                                 row["proposed"], row["decision"], row["reason"])) + " |")
+
+
+@contextlib.contextmanager
+def locked_state(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.with_suffix(".lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as error:
+            raise TrainError(f"Another release train holds {path.with_suffix('.lock')}") from error
+        yield
+
+
+def save_state(path, state):
+    temporary = path.with_suffix(".tmp")
+    with temporary.open("w", encoding="utf-8") as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        json.dump(state, stream, indent=2)
+        stream.write("\n")
+        stream.flush()
+        os.fsync(stream.fileno())
+    temporary.replace(path)
+
+
+def find_run(row, identity):
+    data = api(repo_path(row["repo"], f"actions/workflows/{encode(row['workflow'])}/runs"
+                                   f"?event=workflow_dispatch&branch={encode(row['branch'])}&per_page=100"))
+    for run in data["workflow_runs"]:
+        if run["display_title"] == f"Release train {identity}":
+            return run["id"]
+    return None
+
+
+def wait_for(check, deadline, description):
+    while time.monotonic() < deadline:
+        result = check()
+        if result:
+            return result
+        time.sleep(20)
+    raise TrainError(f"Timed out waiting for {description}; resume using the same state file")
+
+
+def execute(path, state, timeout):
+    plan = state["plan"]
+    if any(row["decision"] == "blocked" for row in plan["repositories"]):
+        raise TrainError("The plan contains blockers; nothing was dispatched")
+    for row in plan["repositories"]:
+        repo = row["repo"]
+        if row["decision"] == "skip":
+            continue
+        record = state["progress"].get(repo)
+        if record and record.get("finished"):
+            continue
+        deadline = time.monotonic() + timeout
+        identity = f"{state['id']}-{repo}"
+        if record is None:
+            if branch_sha(repo, row["branch"]) != row["head"]:
+                raise TrainError(f"{repo}: release branch moved since planning")
+            record = {"identity": identity, "catalog_sha": state["catalog"]}
+            state["progress"][repo] = record
+            # Persist dispatch intent before the API call. Never automatically repeat an ambiguous dispatch.
+            save_state(path, state)
+            # The server token is installed on the catalog only. This short-lived relay cannot edit source code.
+            result = api(repo_path(CATALOG, "actions/workflows/dispatch-release-train.yml/dispatches"), {
+                "ref": "main", "inputs": {
+                    "repository": repo,
+                    "train_id": identity, "version": row["proposed"], "source_sha": row["head"],
+                    "catalog_sha": record["catalog_sha"],
+                },
+            })
+            if result and result.get("workflow_run_id"):
+                record["relay_run"] = result["workflow_run_id"]
+                save_state(path, state)
+        if not record.get("run"):
+            def dispatched_run():
+                run = find_run(row, identity)
+                if run or not record.get("relay_run"):
+                    return run
+                relay = api(repo_path(CATALOG, f"actions/runs/{record['relay_run']}"))
+                if relay["status"] == "completed" and relay["conclusion"] != "success":
+                    raise TrainError(f"{repo}: dispatch failed ({relay['html_url']}); no downstream release started")
+                return None
+
+            record["run"] = wait_for(dispatched_run, deadline, f"{repo} workflow {identity}")
+            save_state(path, state)
+        print(f"{repo}: waiting for workflow {record['run']}", flush=True)
+
+        def successful_run():
+            run = api(repo_path(repo, f"actions/runs/{record['run']}"))
+            if run["status"] != "completed":
+                return False
+            if run["conclusion"] != "success":
+                raise TrainError(f"{repo}: {run['conclusion']} ({run['html_url']}); downstream releases not started")
+            return True
+
+        wait_for(successful_run, deadline, f"{repo} build and publication")
+
+        def publisher_and_central_ready():
+            tag = row["proposed"]
+            release = api(repo_path(repo, f"releases/tags/{encode(tag)}"), optional=True)
+            if not release or release["draft"] or release["prerelease"]:
+                return False
+            sha = git_tag_sha(repo, tag)
+            runs = api(repo_path(repo, f"actions/workflows/{encode(row['publisher_workflow'])}/runs"
+                                      f"?event=release&head_sha={sha}&per_page=100"))["workflow_runs"]
+            if any(run["status"] == "completed" and run["conclusion"] == "success" for run in runs):
+                record["published_sha"] = sha
+                return central_has(row["artifacts"], tag)
+            if runs and all(run["status"] == "completed" for run in runs):
+                raise TrainError(f"{repo}: publication workflow did not succeed")
+            return False
+
+        wait_for(publisher_and_central_ready, deadline, f"{repo} publisher and Maven Central artifacts")
+
+        def verified_catalog():
+            sha = branch_sha(CATALOG, "main")
+            versions = read_catalog(sha)
+            if all(versions.get(key) == row["proposed"] for key in row["catalog_keys"]):
+                return sha
+            return None
+
+        # A completion callback can arrive before Maven Central replication. After independently confirming
+        # availability, the scheduler may ask the catalog-only recorder to reconcile the same stable version.
+        if not verified_catalog() and not record.get("record_requested"):
+            record["record_requested"] = True
+            save_state(path, state)
+            api(repo_path(CATALOG, "actions/workflows/record-release-train.yml/dispatches"), {
+                "ref": "main", "inputs": {
+                    "repository": repo, "train_id": identity, "version": row["proposed"],
+                    "source_sha": record["published_sha"], "catalog_sha": record["catalog_sha"],
+                },
+            })
+        state["catalog"] = wait_for(verified_catalog, deadline, f"{repo} catalog update")
+        record["finished"] = True
+        save_state(path, state)
+        print(f"{repo}: {row['proposed']} verified in Maven Central and catalog", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("batch", help="Target version for repositories with pending commits")
+    parser.add_argument("--version", action="append", default=[], metavar="REPO=VERSION")
+    parser.add_argument("--manifest", type=Path, default=Path(__file__).with_name("release-train.toml"))
+    parser.add_argument("--execute", action="store_true", help="Publish: without this flag only read-only planning runs")
+    parser.add_argument("--dry-run", action="store_true", help="Explicitly request read-only planning")
+    parser.add_argument("--state", type=Path, default=Path("release-train-state.json"))
+    parser.add_argument("--timeout", type=int, default=28800, help="Maximum wait per repo, in seconds")
+    args = parser.parse_args()
+    if args.execute and args.dry_run:
+        parser.error("--execute and --dry-run are mutually exclusive")
+    if not VERSION.fullmatch(args.batch) or args.batch.upper().endswith("-SNAPSHOT") or args.timeout < 1:
+        parser.error("Use a stable version and a positive timeout")
+    overrides = {}
+    for override in args.version:
+        repo, sep, version = override.partition("=")
+        if not sep or not VERSION.fullmatch(version) or version.upper().endswith("-SNAPSHOT") or repo in overrides:
+            parser.error("--version requires a unique REPO=stable-version")
+        overrides[repo] = version
+    if not args.execute:
+        show_plan(build_plan(load_manifest(args.manifest), args.batch, overrides))
+        return
+    with locked_state(args.state):
+        if args.state.exists():
+            state = json.loads(args.state.read_text())
+            if state["plan"]["batch"] != args.batch or state["overrides"] != overrides:
+                raise TrainError("This state file belongs to a different batch or version mapping")
+        else:
+            plan = build_plan(load_manifest(args.manifest), args.batch, overrides)
+            if any(row["decision"] == "blocked" for row in plan["repositories"]):
+                show_plan(plan)
+                raise TrainError("The plan contains blockers; nothing was dispatched")
+            state = {"id": uuid.uuid4().hex[:12], "plan": plan, "catalog": plan["catalog"],
+                     "overrides": overrides, "progress": {},
+                     "created": datetime.datetime.now(datetime.timezone.utc).isoformat()}
+            save_state(args.state, state)
+        show_plan(state["plan"])
+        execute(args.state, state, args.timeout)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (TrainError, urllib.error.URLError, OSError, subprocess.TimeoutExpired) as error:
+        sys.exit(f"Release train: {error}")

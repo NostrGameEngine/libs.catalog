@@ -1,0 +1,58 @@
+name: Record a published release train version
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Repository that has published this version
+        type: string
+        required: true
+      train_id:
+        description: Release train step ID
+        type: string
+        required: true
+      version:
+        description: Published stable version
+        type: string
+        required: true
+      source_sha:
+        description: Exact SHA the published tag points to
+        type: string
+        required: true
+      catalog_sha:
+        description: Exact catalog revision consumed by the release
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-train-catalog-write
+  cancel-in-progress: false
+
+jobs:
+  record:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: release-train-catalog
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify the publication and update the allowed version keys
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_REPOSITORY: ${{ inputs.repository }}
+          RELEASE_TRAIN_ID: ${{ inputs.train_id }}
+          RELEASE_VERSION: ${{ inputs.version }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          CATALOG_SHA: ${{ inputs.catalog_sha }}
+        run: python3 release_train_workflow.py record
