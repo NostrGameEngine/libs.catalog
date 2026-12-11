@@ -63,6 +63,7 @@ artifacts = ["org.ngengine:bech32"]
 publisher = "github-release"
 publisher_workflow = "build.yml"
 publisher_name = "Build and Publish"
+validation_workflow = "release-train.yml"
 branch = "master"
 catalog_keys = ["bolt11"]
 pin_keys = ["bech32"]

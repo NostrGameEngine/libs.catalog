@@ -12,7 +12,7 @@ import tomllib
 
 from release_train import (
     CATALOG, ORG, RELEASE_CONTROL_FILES, TrainError, VERSION, api, branch_sha, central_has, central_has_any, encode, git_tag_sha, load_manifest,
-    read_catalog, repo_path, version_core, wait_for,
+    read_catalog, repo_path, version_core, wait_for, workflow_blocker,
 )
 
 
@@ -185,6 +185,9 @@ def prepare_leaf():
 
 def publish_leaf():
     repo, definition, payload, source = leaf_context()
+    blocker = workflow_blocker(repo, definition, payload["source_sha"])
+    if blocker:
+        raise TrainError(f"{repo}: {blocker}")
     repo_full = f"{ORG}/{repo}"
     branch = definition["branch"]
     version = payload["version"]

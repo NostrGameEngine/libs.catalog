@@ -198,6 +198,25 @@ def version_core(value):
     return tuple(fields), int(revision[1]) if revision else 0
 
 
+def workflow_blocker(repo, definition, source_sha):
+    dispatch = definition.get("workflow", "release-train.yml")
+    publisher = definition["publisher_workflow"]
+    for role, name in (("Release", dispatch), ("Publisher", publisher),
+                       ("Catalog receipt", "release-train-receipt.yml"),
+                       ("Catalog validation", definition.get("validation_workflow"))):
+        if not name or (role == "Catalog validation" and name in (dispatch, publisher)):
+            continue
+        workflow = api(repo_path(repo, f"actions/workflows/{encode(name)}"), optional=True)
+        if workflow is None:
+            return f"{role} workflow is not installed ({name})"
+        if workflow.get("state") != "active":
+            return f"{role} workflow is not active ({name}: {workflow.get('state', 'unknown')})"
+        if role != "Catalog receipt" and not api(
+                repo_path(repo, f"contents/.github/workflows/{encode(name)}?ref={source_sha}"), optional=True):
+            return f"{role} workflow is absent on the configured release branch ({name})"
+    return None
+
+
 def build_plan(cfg, batch, overrides):
     repositories = cfg["repositories"]
     unknown = overrides.keys() - repositories.keys()
@@ -250,12 +269,9 @@ def build_plan(cfg, batch, overrides):
         if api(repo_path(repo, f"git/ref/tags/{encode(proposed)}"), optional=True) or central_has_any(item["artifacts"], proposed):
             row["reason"] = "Target version already exists"
             continue
-        if not api(repo_path(repo, f"actions/workflows/{encode(row['workflow'])}"), optional=True):
-            row["reason"] = "Release workflow is not installed"
-            continue
-        if not api(repo_path(repo, f"contents/.github/workflows/{encode(row['workflow'])}"
-                                   f"?ref={row['head']}"), optional=True):
-            row["reason"] = "Release workflow is absent on the configured release branch"
+        blocker = workflow_blocker(repo, item, row["head"])
+        if blocker:
+            row["reason"] = blocker
             continue
         row.update(decision="release", reason=f"{row['ahead']} new commit(s)")
     catalog = branch_sha(CATALOG, "main")
