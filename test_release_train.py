@@ -57,6 +57,36 @@ class ReleasePlanTest(unittest.TestCase):
                 execute(None, {"plan": plan}, 10)
             api.assert_not_called()
 
+    def test_resume_waits_for_the_publisher_and_catalog_without_dispatching_twice(self):
+        commit, before, after = "a" * 40, "b" * 40, "c" * 40
+        row = dict(repo="ngengine", decision="release", branch="next2", proposed="0.3.0",
+                   artifacts=["org.ngengine:nge-core"], catalog_keys=["ngengine"], publisher_workflow="main.yml")
+        record = dict(run=42, catalog_sha=before)
+        state = dict(id="0123abcdef45", plan={"repositories": [row]}, catalog=before,
+                     progress={"ngengine": record})
+        release = dict(draft=False, prerelease=False, body=f"Release train 0123abcdef45-ngengine; catalog {before}.")
+        success = dict(status="completed", conclusion="success")
+
+        def wait(check, deadline, description):
+            value = check()
+            if not value:
+                value = check()
+            self.assertTrue(value, description)
+            return value
+
+        with mock.patch("release_train.api", side_effect=[success, release, {"workflow_runs": [success]}, {}]) as api, \
+                mock.patch("release_train.git_tag_sha", return_value=commit), \
+                mock.patch("release_train.central_has", return_value=True), \
+                mock.patch("release_train.branch_sha", side_effect=[before, after]), \
+                mock.patch("release_train.read_catalog", side_effect=[{"ngengine": "0.2.0"}, {"ngengine": "0.3.0"}]), \
+                mock.patch("release_train.wait_for", side_effect=wait), mock.patch("release_train.save_state"), \
+                contextlib.redirect_stdout(io.StringIO()):
+            execute(None, state, 10)
+        writes = [call.args[0] for call in api.call_args_list if len(call.args) > 1]
+        self.assertEqual(["/repos/NostrGameEngine/libs.catalog/actions/workflows/record-release-train.yml/dispatches"], writes)
+        self.assertTrue(record["finished"])
+        self.assertEqual(after, state["catalog"])
+
     def test_relay_does_not_accept_unregistered_repositories_or_shell_input(self):
         request = dict(RELEASE_REPOSITORY="nge-platforms", RELEASE_TRAIN_ID="0123abcdef45-nge-platforms",
                        RELEASE_VERSION="0.3.0", SOURCE_SHA="a" * 40, CATALOG_SHA="b" * 40)

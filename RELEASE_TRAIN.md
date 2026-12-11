@@ -49,10 +49,12 @@ repository never publishes merely to refresh its catalog entry.
   edit source. The recorder verifies the tag, commit and Central files before
   updating only the mapped stable keys. The scheduler retries reconciliation
   after Maven replication if the first receipt was early.
-* The legacy all-repository Catalog refresh is still available manually. Its
-  automatic push trigger requires `NGE_PROPAGATE_CATALOG_ON_PUSH=true`; leave
-  that off during rollout so importing existing releases does not trigger a
-  cascade of unrelated builds or snapshot deployments.
+* The legacy all-repository Catalog refresh is separate from the train. If still
+  needed, configure `NGE_CATALOG_REFRESH_ACTORS` with a JSON array of permitted
+  maintainer logins and move `CATALOG_PROPAGATION_TOKEN` into the protected
+  `catalog-legacy-propagation` environment. Do not list the scheduler identity.
+  Its automatic push trigger additionally requires `NGE_PROPAGATE_CATALOG_ON_PUSH=true`;
+  leave that off during rollout to avoid unrelated builds or snapshot deployments.
 * Install wrapper files on the default branch and, if different, the configured
   release branch. The wrapper rejects other refs. Keep both the control workflows
   and their Python entry points under normal branch protection and review.

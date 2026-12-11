@@ -14,8 +14,13 @@ permissions:
 jobs:
   dispatch-refresh:
     name: Dispatch catalog refresh
-    if: github.event_name == 'workflow_dispatch' || vars.NGE_PROPAGATE_CATALOG_ON_PUSH == 'true'
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.NGE_PROPAGATE_CATALOG_ON_PUSH == 'true') &&
+      contains(fromJSON(vars.NGE_CATALOG_REFRESH_ACTORS || '[]'), github.actor) &&
+      contains(fromJSON(vars.NGE_CATALOG_REFRESH_ACTORS || '[]'), github.triggering_actor)
     runs-on: ubuntu-latest
+    environment: catalog-legacy-propagation
 
     steps:
       - name: Dispatch refresh workflow
