@@ -7,6 +7,7 @@ publisher = "github-release"
 publisher_workflow = "main.yml"
 publisher_name = "Build NGE"
 branch = "next2"
+audit_catalog = true
 catalog_keys = ["ngengine"]
 pin_keys = ["angle", "basisUniversal", "box2d4j", "imagewebp", "libjglios", "mokavm", "nanosvgChicoryJava",
     "ngePlatform", "nostr4j", "nostrads", "stbImage", "stbTruetype"]

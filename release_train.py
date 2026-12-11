@@ -324,16 +324,61 @@ def align_catalog_pins(text, pins, catalog):
     return text
 
 
-def preview_catalog_pins(repo, definition, sha, catalog):
-    pins = catalog_pin_bindings(definition)
-    if not pins:
-        return
+def read_repository_catalog(repo, definition, sha):
     path = local_catalog_path(definition)
     file = api(repo_path(repo, f"contents/{path}?ref={encode(sha)}"), optional=True)
     if not isinstance(file, dict) or file.get("type") != "file" or file.get("encoding") != "base64":
         raise TrainError(f"Cannot read {path} at the planned commit")
+    return base64.b64decode(file["content"]).decode("utf-8")
+
+
+def catalog_coverage_issues(text, root, repositories, ordered):
+    """Find owned artifacts in the source catalog that the allowed release graph cannot verify."""
+    source = tomllib.loads(text)
+    owners = catalog_version_owners(repositories)
+    bindings = catalog_pin_bindings(repositories[root])
+    artifacts = {repo: {tuple(coordinate.split(":")[:2]) for coordinate in item["artifacts"]}
+                 for repo, item in repositories.items()}
+    issues = []
+    for section in ("libraries", "plugins"):
+        entries = source.get(section, {})
+        if not isinstance(entries, dict):
+            raise TrainError(f"Expected a catalog table for {section}")
+        for alias, item in sorted(entries.items()):
+            if not isinstance(item, (dict, str)):
+                raise TrainError(f"{section}.{alias}: invalid catalog alias")
+            if section == "plugins":
+                group = item.partition(":")[0] if isinstance(item, str) else item["id"]
+                name = group + ".gradle.plugin"
+            else:
+                if isinstance(item, str):
+                    coordinate = item
+                else:
+                    coordinate = item.get("module") or f"{item.get('group', '')}:{item.get('name', '')}"
+                group, _, name = coordinate.partition(":")
+                name = name.split(":", 1)[0]
+            if group != "org.ngengine" and not group.startswith("org.ngengine."):
+                continue
+            requested = item.get("version") if isinstance(item, dict) else None
+            key = requested.get("ref") if isinstance(requested, dict) else None
+            key = key.removesuffix("Snapshot") if isinstance(key, str) else None
+            owner = owners.get(bindings.get(key, key))
+            if owner is None:
+                issues.append(f"{section}.{alias}: {group}:{name} has no audited version owner")
+            elif owner not in ordered:
+                issues.append(f"{section}.{alias}: {owner} is outside the release graph")
+            elif (group, name) not in artifacts[owner]:
+                issues.append(f"{section}.{alias}: {group}:{name} is missing from {owner}'s publication checks")
+    return issues
+
+
+def preview_catalog_pins(repo, definition, sha, catalog, source=None):
+    pins = catalog_pin_bindings(definition)
+    if not pins:
+        return
     try:
-        align_catalog_pins(base64.b64decode(file["content"]).decode("utf-8"), pins, catalog)
+        source = read_repository_catalog(repo, definition, sha) if source is None else source
+        align_catalog_pins(source, pins, catalog)
     except (ValueError, KeyError) as error:
         raise TrainError(f"Invalid local catalog {path}: {error}") from error
 
@@ -363,7 +408,9 @@ def build_plan(cfg, batch, overrides):
     if unknown:
         raise TrainError(f"Unknown version override: {', '.join(sorted(unknown))}")
     rows = []
-    for repo in order_repositories(repositories, cfg["root"]):
+    root = cfg["root"]
+    ordered = order_repositories(repositories, root)
+    for repo in ordered:
         item = repositories[repo]
         branch = item["branch"]
         row = dict(repo=repo, branch=branch, head=branch_sha(repo, branch), previous="–", proposed="–",
@@ -424,6 +471,14 @@ def build_plan(cfg, batch, overrides):
     owners = catalog_version_owners(repositories)
     unavailable = set()
     blockers = []
+    root_source = None
+    if repositories[root].get("audit_catalog"):
+        try:
+            root_source = read_repository_catalog(root, repositories[root], rows[-1]["head"])
+            blockers.extend(f"{root}: {issue}" for issue in
+                            catalog_coverage_issues(root_source, root, repositories, set(ordered)))
+        except (TrainError, ValueError, KeyError) as error:
+            blockers.append(f"{root}: unable to verify catalog coverage: {error}")
     for row in rows:
         repo = row["repo"]
         if row["decision"] == "skip":
@@ -442,7 +497,7 @@ def build_plan(cfg, batch, overrides):
                 unavailable.add(repo)
                 continue
             try:
-                preview_catalog_pins(repo, definition, row["head"], projected)
+                preview_catalog_pins(repo, definition, row["head"], projected, root_source if repo == root else None)
             except TrainError as error:
                 row.update(decision="blocked", reason=f"Catalog alignment would fail: {error}")
                 unavailable.add(repo)
