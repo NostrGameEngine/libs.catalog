@@ -241,7 +241,7 @@ def create_app(settings=None):
         data = dict(actor=actor, action=action, job=request.form.get("job", ""))
         if action == "stage":
             data["overrides"] = {name.removeprefix("version-"): value.strip() for name, value in request.form.items()
-                                 if name.startswith("version-")}
+                                 if name.startswith("version-") and value.strip()}
         return dispatch(data)
 
     return app

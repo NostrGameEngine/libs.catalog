@@ -47,8 +47,8 @@
             <label for="version-{{ step.repo }}"><strong>{{ step.repo }}</strong><small class="muted">{{ step.reason }}</small></label>
             <span class="muted">{{ step.previous }}</span>
             <span aria-hidden="true">→</span>
-            {% if step.phase in ['planned', 'blocked'] and step.version %}
-              <input id="version-{{ step.repo }}" name="version-{{ step.repo }}" maxlength="64" required value="{{ step.version }}" autocomplete="off">
+            {% if step.phase in ['planned', 'blocked'] %}
+              <input id="version-{{ step.repo }}" name="version-{{ step.repo }}" maxlength="64" value="{{ step.version or '' }}" autocomplete="off">
             {% else %}
               <span class="muted">{{ step.version or '—' }}</span>
             {% endif %}

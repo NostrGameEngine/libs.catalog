@@ -425,6 +425,10 @@ def workflow_blocker(repo, definition, source_sha):
 
 
 def next_release_version(previous, files):
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", previous):
+        following_day = datetime.date.fromisoformat(previous) + datetime.timedelta(days=1)
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        return max(following_day, today).isoformat()
     match = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?(.*)", previous)
     if not match:
         raise TrainError(f"Cannot increment {previous}; supply a version override")
@@ -497,7 +501,11 @@ def build_plan(cfg, batch, overrides, *, inspect=None, engine_branch=None, candi
         if 0 < len(files) < 300 and all(file["filename"] in RELEASE_CONTROL_FILES for file in files):
             row.update(proposed=previous, decision="skip", reason="Only release-train workflows changed")
             continue
-        proposed = overrides.get(repo) or batch or next_release_version(previous, files)
+        try:
+            proposed = overrides.get(repo) or batch or next_release_version(previous, files)
+        except (TrainError, ValueError):
+            row["reason"] = f"Cannot increment {previous}; supply a version override"
+            continue
         row["proposed"] = proposed
         if version_core(proposed) <= version_core(previous):
             row["reason"] = "Version must increase; supply a repository-specific --version"

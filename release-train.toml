@@ -81,7 +81,7 @@ publisher_name = "Build and Publish"
 validation_workflow = "release-train.yml"
 branch = "master"
 catalog_keys = ["bolt11"]
-pin_keys = ["bech32"]
+pin_keys = ["bech32", "ngePlatform"]
 artifacts = ["org.ngengine:bolt11"]
 depends_on = ["bech32"]
 
