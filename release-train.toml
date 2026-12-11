@@ -171,7 +171,8 @@ catalog_keys = ["saferalloc"]
 artifacts = ["org.ngengine:saferalloc", "org.ngengine:saferalloc-natives-android:aar",
     "org.ngengine:saferalloc-natives-ios", "org.ngengine:saferalloc-natives-linux-aarch64",
     "org.ngengine:saferalloc-natives-linux-x86_64", "org.ngengine:saferalloc-natives-macos-aarch64",
-    "org.ngengine:saferalloc-natives-macos-x86_64", "org.ngengine:saferalloc-natives-windows-x86_64"]
+    "org.ngengine:saferalloc-natives-macos-x86_64", "org.ngengine:saferalloc-natives-windows-x86_64",
+    "org.ngengine:saferalloc-natives-windows-aarch64"]
 
 [repositories.stb-image]
 publisher = "github-release"
