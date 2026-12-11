@@ -236,6 +236,82 @@ def version_core(value):
     return tuple(fields), int(revision[1]) if revision else 0
 
 
+def update_versions(text, keys, version):
+    if not keys or any(not re.fullmatch(r"[a-zA-Z0-9_-]+", key) or key.lower().endswith("snapshot") for key in keys):
+        raise TrainError("Only declared stable version keys are writable")
+    if not isinstance(version, str) or not VERSION.fullmatch(version) or "SNAPSHOT" in version.upper():
+        raise TrainError("Expected a stable version pin")
+    parsed = tomllib.loads(text)
+    if "versions" not in parsed:
+        raise TrainError("Catalog is missing its versions table")
+    start = re.search(r"(?m)^\[versions\][ \t]*$", text)
+    if not start:
+        raise TrainError("Catalog is missing its versions table header")
+    tail = text[start.end():]
+    next_section = re.search(r"(?m)^\[", tail)
+    stop = next_section.start() if next_section else len(tail)
+    versions, suffix = tail[:stop], tail[stop:]
+    for key in keys:
+        old = parsed["versions"].get(key)
+        if old is not None and (not isinstance(old, str) or not VERSION.fullmatch(old)):
+            raise TrainError(f"{key}: expected a plain version pin")
+        replaces_snapshot = old is not None and bool(re.fullmatch(
+            re.escape(version) + r"-(?:SNAPSHOT|\d{8}\.\d{6}-\d+)", old, re.IGNORECASE))
+        if old and old != version and not replaces_snapshot and version_core(version) <= version_core(old):
+            raise TrainError(f"{key}: refusing to replace {old} with {version}")
+        if old is not None:
+            pattern = rf'(?m)^({re.escape(key)}[ \t]*=[ \t]*)"[^"\n]*"'
+            versions, count = re.subn(pattern, lambda match: match[1] + f'"{version}"', versions)
+            if count != 1:
+                raise TrainError(f"{key}: expected one editable assignment")
+        else:
+            versions = versions.rstrip("\n") + f'\n{key} = "{version}"\n\n'
+    updated = text[:start.end()] + versions + suffix
+    expected = tomllib.loads(text)
+    expected["versions"].update({key: version for key in keys})
+    if tomllib.loads(updated) != expected:
+        raise TrainError("The catalog change was not restricted to the approved version keys")
+    return updated
+
+
+def catalog_pin_bindings(definition):
+    pins = {key: key for key in definition.get("pin_keys", [])}
+    pins.update(definition.get("pin_aliases", {}))
+    return pins
+
+
+def local_catalog_path(definition):
+    path = definition.get("catalog_path", "gradle/libs.versions.toml")
+    if path not in ("gradle/libs.versions.toml", "libs.versions.toml"):
+        raise TrainError("Unsafe local catalog path")
+    return path
+
+
+def align_catalog_pins(text, pins, catalog):
+    previous = tomllib.loads(text).get("versions")
+    if not isinstance(previous, dict):
+        raise TrainError("Catalog is missing its versions table")
+    for pin, owner_key in pins.items():
+        if pin not in previous or owner_key not in catalog:
+            raise TrainError(f"Cannot align undeclared catalog pin {pin}")
+        text = update_versions(text, [pin], catalog[owner_key])
+    return text
+
+
+def preview_catalog_pins(repo, definition, sha, catalog):
+    pins = catalog_pin_bindings(definition)
+    if not pins:
+        return
+    path = local_catalog_path(definition)
+    file = api(repo_path(repo, f"contents/{path}?ref={encode(sha)}"), optional=True)
+    if not isinstance(file, dict) or file.get("type") != "file" or file.get("encoding") != "base64":
+        raise TrainError(f"Cannot read {path} at the planned commit")
+    try:
+        align_catalog_pins(base64.b64decode(file["content"]).decode("utf-8"), pins, catalog)
+    except (ValueError, KeyError) as error:
+        raise TrainError(f"Invalid local catalog {path}: {error}") from error
+
+
 def workflow_blocker(repo, definition, source_sha):
     dispatch = definition.get("workflow", "release-train.yml")
     publisher = definition["publisher_workflow"]
@@ -318,6 +394,7 @@ def build_plan(cfg, batch, overrides):
         row.update(decision="release", reason=f"{row['ahead']} new commit(s)")
     catalog = branch_sha(CATALOG, "main")
     catalog_versions = read_catalog(catalog)
+    projected = dict(catalog_versions)
     blockers = []
     for row in rows:
         if row["decision"] == "skip":
@@ -325,6 +402,13 @@ def build_plan(cfg, batch, overrides):
             if missing:
                 blockers.append(f"{row['repo']}: reconcile {', '.join(missing)} with the published {row['previous']}")
                 row["reason"] += f"; catalog out of date ({', '.join(missing)})"
+        elif row["decision"] == "release":
+            try:
+                preview_catalog_pins(row["repo"], repositories[row["repo"]], row["head"], projected)
+            except TrainError as error:
+                row.update(decision="blocked", reason=f"Catalog alignment would fail: {error}")
+                continue
+            projected.update({key: row["proposed"] for key in row["catalog_keys"]})
     return dict(batch=batch, catalog=catalog, repositories=rows, blockers=blockers)
 
 

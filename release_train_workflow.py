@@ -8,12 +8,12 @@ import re
 import subprocess
 import sys
 import time
-import tomllib
 
 from release_train import (
-    CATALOG, ORG, RELEASE_CONTROL_FILES, TrainError, VERSION, api, baseline_artifacts, branch_sha, central_has,
-    central_has_any, encode, git_tag_sha, load_manifest,
-    native_version_blocker, read_catalog, repo_path, version_core, wait_for, workflow_blocker,
+    CATALOG, ORG, RELEASE_CONTROL_FILES, TrainError, VERSION, align_catalog_pins, api, baseline_artifacts,
+    branch_sha, catalog_pin_bindings, central_has, central_has_any, encode, git_tag_sha, load_manifest,
+    local_catalog_path, native_version_blocker, read_catalog, repo_path, update_versions, version_core,
+    wait_for, workflow_blocker,
 )
 
 
@@ -36,42 +36,6 @@ def validated_request(environ):
             raise TrainError(f"{key} must be a Git commit SHA")
     return repo, definition, dict(train_id=release_id, version=version,
                                  source_sha=environ["SOURCE_SHA"], catalog_sha=environ["CATALOG_SHA"])
-
-
-def update_versions(text, keys, version):
-    if not keys or any(not re.fullmatch(r"[a-zA-Z0-9_-]+", key) or key.lower().endswith("snapshot") for key in keys):
-        raise TrainError("Only declared stable version keys are writable")
-    parsed = tomllib.loads(text)
-    if "versions" not in parsed:
-        raise TrainError("Catalog is missing its versions table")
-    start = re.search(r"(?m)^\[versions\][ \t]*$", text)
-    if not start:
-        raise TrainError("Catalog is missing its versions table header")
-    tail = text[start.end():]
-    next_section = re.search(r"(?m)^\[", tail)
-    stop = next_section.start() if next_section else len(tail)
-    versions, suffix = tail[:stop], tail[stop:]
-    for key in keys:
-        old = parsed["versions"].get(key)
-        if old is not None and (not isinstance(old, str) or not VERSION.fullmatch(old)):
-            raise TrainError(f"{key}: expected a plain version pin")
-        replaces_snapshot = old is not None and bool(re.fullmatch(
-            re.escape(version) + r"-(?:SNAPSHOT|\d{8}\.\d{6}-\d+)", old, re.IGNORECASE))
-        if old and old != version and not replaces_snapshot and version_core(version) <= version_core(old):
-            raise TrainError(f"{key}: refusing to replace {old} with {version}")
-        if old is not None:
-            pattern = rf'(?m)^({re.escape(key)}[ \t]*=[ \t]*)"[^"\n]*"'
-            versions, count = re.subn(pattern, lambda match: match[1] + f'"{version}"', versions)
-            if count != 1:
-                raise TrainError(f"{key}: expected one editable assignment")
-        else:
-            versions = versions.rstrip("\n") + f'\n{key} = "{version}"\n\n'
-    updated = text[:start.end()] + versions + suffix
-    expected = tomllib.loads(text)
-    expected["versions"].update({key: version for key in keys})
-    if tomllib.loads(updated) != expected:
-        raise TrainError("The catalog change was not restricted to the approved version keys")
-    return updated
 
 
 def record_publication(repo, definition, payload):
@@ -157,21 +121,15 @@ def leaf_context():
 
 
 def leaf_catalog_delta(definition, catalog, source):
-    pins = {key: key for key in definition.get("pin_keys", [])}
-    pins.update(definition.get("pin_aliases", {}))
+    pins = catalog_pin_bindings(definition)
     if not pins:
         return []
-    path = definition.get("catalog_path", "gradle/libs.versions.toml")
-    if path not in ("gradle/libs.versions.toml", "libs.versions.toml") or (source / path).is_symlink():
+    path = local_catalog_path(definition)
+    if (source / path).is_symlink():
         raise TrainError("Unsafe local catalog path")
     file = source / path
     original = file.read_text(encoding="utf-8")
-    previous = tomllib.loads(original)["versions"]
-    updated = original
-    for pin, owner_key in pins.items():
-        if pin not in previous or owner_key not in catalog:
-            raise TrainError(f"Cannot align undeclared catalog pin {pin}")
-        updated = update_versions(updated, [pin], catalog[owner_key])
+    updated = align_catalog_pins(original, pins, catalog)
     if original == updated:
         return []
     file.write_text(updated, encoding="utf-8")
