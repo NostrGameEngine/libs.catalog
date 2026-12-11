@@ -92,7 +92,9 @@ repository never publishes merely to refresh its catalog entry.
 
 Only after reviewing the plan and enabling every target, use `--execute`
 and an explicit, durable `--state` file. The same arguments resume that train.
-The active process locks its state file; run just one train at a time.
+Keep it in an existing private directory on a persistent filesystem that supports
+file and directory `fsync` and local file locking. The active process locks its
+state file; run just one train at a time.
 
 A dispatch intent is persisted before any write. If the response is lost,
 the scheduler searches for the existing run by its unique train identifier
