@@ -3,8 +3,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HOME=/tmp
 WORKDIR /app
 RUN groupadd --system --gid 10001 release && useradd --system --uid 10001 --gid 10001 release \
     && install -d -o 10001 -g 10001 -m 0700 /state /status /ipc
-COPY release_train.py release-train.toml ./
-COPY release_portal ./release_portal
+COPY --chown=10001:10001 release_train.py release-train.toml ./
+COPY --chown=10001:10001 release_portal ./release_portal
 
 FROM common AS scheduler
 RUN apt-get update && apt-get install -y --no-install-recommends gh ca-certificates \
