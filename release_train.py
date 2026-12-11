@@ -129,14 +129,24 @@ def central_has(coordinates, version):
     for coordinate in coordinates:
         for path in sorted(artifact_paths(coordinate, version)):
             request = urllib.request.Request(f"{CENTRAL}/{path}", method="HEAD")
-            try:
-                with urllib.request.urlopen(request, timeout=20) as result:
-                    if not 200 <= result.status < 300:
+            for attempt in range(4):
+                try:
+                    with urllib.request.urlopen(request, timeout=20) as result:
+                        if not 200 <= result.status < 300:
+                            return False
+                    break
+                except urllib.error.HTTPError as error:
+                    if error.code == 404:
                         return False
-            except urllib.error.HTTPError as error:
-                if error.code == 404:
-                    return False
-                raise
+                    if error.code not in (429, 502, 503, 504) or attempt == 3:
+                        raise
+                    retry_after = (error.headers or {}).get("Retry-After", "")
+                    delay = 2 ** (attempt + 1)
+                    if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) < 6:
+                        delay = max(delay, int(retry_after))
+                    if delay > 60:
+                        raise TrainError(f"Maven Central requested a retry after {delay} seconds; try again later") from error
+                    time.sleep(delay)
     return True
 
 

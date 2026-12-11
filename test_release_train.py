@@ -2,8 +2,9 @@ import contextlib
 import io
 import unittest
 from unittest import mock
+from urllib.error import HTTPError
 
-from release_train import TrainError, artifact_paths, build_plan, execute, order_repositories, show_plan, version_core
+from release_train import TrainError, artifact_paths, build_plan, central_has, execute, order_repositories, show_plan, version_core
 from release_train_workflow import update_versions, validated_request
 
 
@@ -24,6 +25,16 @@ class ReleasePlanTest(unittest.TestCase):
     def test_marketplace_marker_only_requires_its_pom(self):
         self.assertEqual({"test/org/example/0.1.0/example-0.1.0.pom"},
                          artifact_paths("test.org:example:pom", "0.1.0"))
+
+    def test_central_backoff_is_read_only_and_respects_retry_after(self):
+        limited = HTTPError("https://repo.maven.apache.org", 429, "Rate limited", {"Retry-After": "5"}, None)
+        response = mock.MagicMock()
+        response.__enter__.return_value.status = 200
+        with mock.patch("release_train.urllib.request.urlopen", side_effect=[limited, response]) as request, \
+                mock.patch("release_train.time.sleep") as sleep:
+            self.assertTrue(central_has(["org.ngengine:example-pom:pom"], "0.1.0"))
+        self.assertTrue(all(call.args[0].method == "HEAD" for call in request.call_args_list))
+        sleep.assert_called_once_with(5)
 
     def test_calendar_and_fork_revision_versions_sort_numerically(self):
         self.assertLess(version_core("2026-05-09"), version_core("2026-12-11"))
