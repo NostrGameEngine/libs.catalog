@@ -108,7 +108,8 @@ class ReleasePlanTest(unittest.TestCase):
                     pending = json.loads(path.read_text())["progress"]
                     self.assertEqual(identity, pending["ngengine"]["identity"])
                     self.assertEqual(identity, json.loads(kwargs["input"])["inputs"]["train_id"])
-                    return subprocess.CompletedProcess(command, 1, "", f"gh: dispatch error (HTTP {status})\n")
+                    error = f"gh: HTTP {status}" if status == 403 else f"gh: dispatch error (HTTP {status})"
+                    return subprocess.CompletedProcess(command, 1, "", error + "\n")
 
                 with mock.patch("release_train.branch_sha", return_value=commit), \
                         mock.patch("release_train.subprocess.run", side_effect=reject) as request, \

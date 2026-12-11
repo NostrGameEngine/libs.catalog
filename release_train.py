@@ -65,8 +65,8 @@ def api(path, payload=None, *, optional=False, method="POST"):
             time.sleep(2 ** (attempt + 1))
     if result.returncode:
         details = result.stderr.strip()
-        response = re.search(r"^gh: [^\n]* \(HTTP ([0-9]{3})\)\Z", details, re.MULTILINE)
-        status = int(response[1]) if response else None
+        response = re.search(r"^gh: (?:[^\n]* \(HTTP ([0-9]{3})\)|HTTP ([0-9]{3}))\Z", details, re.MULTILINE)
+        status = int(response[1] or response[2]) if response else None
         if optional and status == 404:
             return None
         raise GitHubRequestError(details or f"GitHub request failed: {path}", status)
