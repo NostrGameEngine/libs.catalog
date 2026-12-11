@@ -91,6 +91,9 @@ def load_manifest(path):
             raise TrainError(f"{repo}: branch and artifacts are required")
         for coordinate in item["artifacts"]:
             artifact_paths(coordinate, "0.0.0")
+        for version, artifacts in item.get("historical_artifacts", {}).items():
+            if not VERSION.fullmatch(version) or not artifacts or not set(artifacts) <= set(item["artifacts"]):
+                raise TrainError(f"{repo}: invalid historical artifact list for {version}")
     return cfg
 
 
@@ -168,6 +171,10 @@ def central_has(coordinates, version):
 def central_has_any(coordinates, version):
     poms = dict.fromkeys(":".join(coordinate.split(":", 2)[:2]) + ":pom" for coordinate in coordinates)
     return any(central_has([pom], version) for pom in poms)
+
+
+def baseline_artifacts(definition, published_version):
+    return definition.get("historical_artifacts", {}).get(published_version, definition["artifacts"])
 
 
 def branch_sha(repo, branch):
@@ -269,7 +276,7 @@ def build_plan(cfg, batch, overrides):
         tag = release["tag_name"] if release else item["baseline_tag"]
         previous = tag.removeprefix("v")
         row["previous"] = previous
-        if not VERSION.fullmatch(previous) or not central_has(item["artifacts"], previous):
+        if not VERSION.fullmatch(previous) or not central_has(baseline_artifacts(item, previous), previous):
             row["reason"] = f"Last tag {tag} does not have all required Central artifacts"
             continue
         baseline = git_tag_sha(repo, tag)

@@ -11,7 +11,8 @@ import time
 import tomllib
 
 from release_train import (
-    CATALOG, ORG, RELEASE_CONTROL_FILES, TrainError, VERSION, api, branch_sha, central_has, central_has_any, encode, git_tag_sha, load_manifest,
+    CATALOG, ORG, RELEASE_CONTROL_FILES, TrainError, VERSION, api, baseline_artifacts, branch_sha, central_has,
+    central_has_any, encode, git_tag_sha, load_manifest,
     native_version_blocker, read_catalog, repo_path, version_core, wait_for, workflow_blocker,
 )
 
@@ -141,7 +142,8 @@ def leaf_context():
     baseline = previous["tag_name"] if previous else definition.get("baseline_tag")
     if not baseline:
         raise TrainError("A published baseline tag is required before automatic releases")
-    if not central_has(definition["artifacts"], baseline.removeprefix("v")):
+    baseline_version = baseline.removeprefix("v")
+    if not central_has(baseline_artifacts(definition, baseline_version), baseline_version):
         raise TrainError("The published baseline is not available in Maven Central")
     comparison = api(repo_path(repo, f"compare/{git_tag_sha(repo, baseline)}...{payload['source_sha']}?per_page=1"))
     if comparison["status"] != "ahead" or version_core(version) <= version_core(baseline.removeprefix("v")):
