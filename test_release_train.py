@@ -9,8 +9,8 @@ from unittest import mock
 from urllib.error import HTTPError
 
 from release_train import (
-    RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, api, artifact_paths, build_plan, central_has, execute,
-    native_version_preflight, order_repositories,
+    RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, api, artifact_paths, build_plan, central_has, central_has_any,
+    execute, load_manifest, native_version_preflight, order_repositories,
     show_plan, version_core, workflow_blocker,
 )
 from release_train_workflow import update_versions, validated_request
@@ -33,6 +33,31 @@ class ReleasePlanTest(unittest.TestCase):
     def test_marketplace_marker_only_requires_its_pom(self):
         self.assertEqual({"test/org/example/0.1.0/example-0.1.0.pom"},
                          artifact_paths("test.org:example:pom", "0.1.0"))
+
+    def test_angle_checks_every_native_classifier_and_deduplicates_the_pom(self):
+        coords = load_manifest(Path(__file__).with_name("release-train.toml"))["repositories"]["angle-builder"]["artifacts"]
+        available = mock.MagicMock()
+        available.__enter__.return_value.status = 200
+        with mock.patch("release_train.urllib.request.urlopen", return_value=available) as request:
+            self.assertTrue(central_has(coords, "2026-05-09"))
+        names = {call.args[0].full_url.rsplit("/", 1)[1] for call in request.call_args_list}
+        stem = "angle-natives-2026-05-09"
+        self.assertEqual({f"{stem}.pom", f"{stem}.jar"} | {
+            f"{stem}-natives-{suffix}.jar" for suffix in
+            ("linux", "linux-arm64", "windows", "windows-arm64", "macos", "macos-arm64")
+        }, names)
+        self.assertEqual(8, request.call_count)
+
+        def find(request, **_):
+            if request.full_url.endswith("-natives-windows-arm64.jar"):
+                raise HTTPError(request.full_url, 404, "Missing classifier", {}, None)
+            return available
+
+        with mock.patch("release_train.urllib.request.urlopen", side_effect=find):
+            self.assertFalse(central_has(coords, "2026-05-09"))
+        with mock.patch("release_train.central_has", return_value=False) as exists:
+            self.assertFalse(central_has_any(coords, "2026-05-09"))
+        exists.assert_called_once_with(["org.ngengine:angle-natives:pom"], "2026-05-09")
 
     def test_central_backoff_is_read_only_and_respects_retry_after(self):
         limited = HTTPError("https://repo.maven.apache.org", 429, "Rate limited", {"Retry-After": "5"}, None)

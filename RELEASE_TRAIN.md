@@ -15,6 +15,10 @@ scheduler derives edges from each consumed pin and its publishing repository;
 `depends_on` adds dependencies not represented by a shared catalog pin. External
 projects are not writable targets. Version families such as ANGLE and Box2D have
 their own numbering; give them explicit overrides rather than risking a downgrade.
+Required Maven assets may be listed as `group:artifact`,
+`group:artifact:extension`, or `group:artifact:extension:classifier`.
+The train waits for every declared asset; for example, ANGLE needs all six
+platform classifiers as well as its main JAR and POM.
 An unchanged repository retains the version of its last published and available tag.
 The dry run flags a missing or disabled workflow, a mismatched release branch
 or tag, a missing artifact, or a target version which cannot be safely used.

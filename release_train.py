@@ -129,44 +129,45 @@ def order_repositories(repositories, root):
 
 def artifact_paths(coordinate, version):
     parts = coordinate.split(":")
-    if len(parts) not in (2, 3) or any(not IDENTIFIER.fullmatch(x) or x in (".", "..") for x in parts):
+    if len(parts) not in (2, 3, 4) or any(not IDENTIFIER.fullmatch(x) or x in (".", "..") for x in parts):
         raise TrainError(f"Invalid Maven coordinate: {coordinate}")
     group, artifact = parts[:2]
-    extension = parts[2] if len(parts) == 3 else "jar"
+    extension = parts[2] if len(parts) >= 3 else "jar"
+    classifier = f"-{parts[3]}" if len(parts) == 4 else ""
     stem = f"{group.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}"
-    return {f"{stem}.pom", f"{stem}.{extension}"}
+    return {f"{stem}.pom", f"{stem}{classifier}.{extension}"}
 
 
 def central_has(coordinates, version):
-    for coordinate in coordinates:
-        for path in sorted(artifact_paths(coordinate, version)):
-            request = urllib.request.Request(f"{CENTRAL}/{path}", method="HEAD")
-            for attempt in range(CENTRAL_ATTEMPTS):
-                try:
-                    with urllib.request.urlopen(request, timeout=20) as result:
-                        if not 200 <= result.status < 300:
-                            return False
-                    break
-                except urllib.error.HTTPError as error:
-                    error.close()
-                    if error.code == 404:
+    paths = {path for coordinate in coordinates for path in artifact_paths(coordinate, version)}
+    for path in sorted(paths):
+        request = urllib.request.Request(f"{CENTRAL}/{path}", method="HEAD")
+        for attempt in range(CENTRAL_ATTEMPTS):
+            try:
+                with urllib.request.urlopen(request, timeout=20) as result:
+                    if not 200 <= result.status < 300:
                         return False
-                    if error.code not in (429, 502, 503, 504) or attempt + 1 == CENTRAL_ATTEMPTS:
-                        raise TrainError(f"Maven Central HTTP {error.code} while verifying {path}") from error
-                    retry_after = (error.headers or {}).get("Retry-After", "")
-                    delay = 2 ** (attempt + 1)
-                    if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) < 6:
-                        delay = max(delay, int(retry_after))
-                    if delay > 60:
-                        raise TrainError(f"Maven Central requested a retry after {delay} seconds while verifying "
-                                         f"{path}; try again later") from error
-                    time.sleep(delay)
+                break
+            except urllib.error.HTTPError as error:
+                error.close()
+                if error.code == 404:
+                    return False
+                if error.code not in (429, 502, 503, 504) or attempt + 1 == CENTRAL_ATTEMPTS:
+                    raise TrainError(f"Maven Central HTTP {error.code} while verifying {path}") from error
+                retry_after = (error.headers or {}).get("Retry-After", "")
+                delay = 2 ** (attempt + 1)
+                if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) < 6:
+                    delay = max(delay, int(retry_after))
+                if delay > 60:
+                    raise TrainError(f"Maven Central requested a retry after {delay} seconds while verifying "
+                                     f"{path}; try again later") from error
+                time.sleep(delay)
     return True
 
 
 def central_has_any(coordinates, version):
-    return any(central_has([coordinate.split(":")[0] + ":" + coordinate.split(":")[1] + ":pom"], version)
-               for coordinate in coordinates)
+    poms = dict.fromkeys(":".join(coordinate.split(":", 2)[:2]) + ":pom" for coordinate in coordinates)
+    return any(central_has([pom], version) for pom in poms)
 
 
 def branch_sha(repo, branch):

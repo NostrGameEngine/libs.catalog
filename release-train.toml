@@ -86,7 +86,10 @@ publisher_workflow = "build.yml"
 publisher_name = "angle-natives-build"
 branch = "master"
 catalog_keys = ["angle"]
-artifacts = ["org.ngengine:angle-natives"]
+artifacts = ["org.ngengine:angle-natives",
+    "org.ngengine:angle-natives:jar:natives-linux", "org.ngengine:angle-natives:jar:natives-linux-arm64",
+    "org.ngengine:angle-natives:jar:natives-windows", "org.ngengine:angle-natives:jar:natives-windows-arm64",
+    "org.ngengine:angle-natives:jar:natives-macos", "org.ngengine:angle-natives:jar:natives-macos-arm64"]
 
 [repositories.box2d4j]
 publisher = "github-release"
