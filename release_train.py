@@ -23,6 +23,7 @@ import uuid
 ORG = "NostrGameEngine"
 CATALOG = "libs.catalog"
 CENTRAL = "https://repo.maven.apache.org/maven2"
+CENTRAL_ATTEMPTS = 6
 VERSION = re.compile(r"[0-9][0-9A-Za-z]*(?:[.-][0-9A-Za-z]+)*\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_.-]+\Z")
 RELEASE_CONTROL_FILES = {
@@ -137,7 +138,7 @@ def central_has(coordinates, version):
     for coordinate in coordinates:
         for path in sorted(artifact_paths(coordinate, version)):
             request = urllib.request.Request(f"{CENTRAL}/{path}", method="HEAD")
-            for attempt in range(4):
+            for attempt in range(CENTRAL_ATTEMPTS):
                 try:
                     with urllib.request.urlopen(request, timeout=20) as result:
                         if not 200 <= result.status < 300:
@@ -147,14 +148,15 @@ def central_has(coordinates, version):
                     error.close()
                     if error.code == 404:
                         return False
-                    if error.code not in (429, 502, 503, 504) or attempt == 3:
-                        raise
+                    if error.code not in (429, 502, 503, 504) or attempt + 1 == CENTRAL_ATTEMPTS:
+                        raise TrainError(f"Maven Central HTTP {error.code} while verifying {path}") from error
                     retry_after = (error.headers or {}).get("Retry-After", "")
                     delay = 2 ** (attempt + 1)
                     if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) < 6:
                         delay = max(delay, int(retry_after))
                     if delay > 60:
-                        raise TrainError(f"Maven Central requested a retry after {delay} seconds; try again later") from error
+                        raise TrainError(f"Maven Central requested a retry after {delay} seconds while verifying "
+                                         f"{path}; try again later") from error
                     time.sleep(delay)
     return True
 

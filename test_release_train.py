@@ -42,6 +42,15 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertTrue(all(call.args[0].method == "HEAD" for call in request.call_args_list))
         sleep.assert_called_once_with(5)
 
+    def test_persistent_rate_limiting_is_not_treated_as_an_absent_artifact(self):
+        limited = HTTPError("https://repo.maven.apache.org", 429, "Rate limited", {}, None)
+        with mock.patch("release_train.urllib.request.urlopen", side_effect=limited) as request, \
+                mock.patch("release_train.time.sleep") as sleep, \
+                self.assertRaisesRegex(TrainError, r"Maven Central HTTP 429 .*example-0\.1\.0\.pom"):
+            central_has(["org.ngengine:example:pom"], "0.1.0")
+        self.assertEqual(6, request.call_count)
+        self.assertEqual([2, 4, 8, 16, 32], [call.args[0] for call in sleep.call_args_list])
+
     def test_calendar_and_fork_revision_versions_sort_numerically(self):
         self.assertLess(version_core("2026-05-09"), version_core("2026-12-11"))
         self.assertLess(version_core("0.24.1.nge9"), version_core("0.24.1.nge10"))
