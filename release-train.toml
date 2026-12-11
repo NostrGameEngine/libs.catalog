@@ -10,7 +10,11 @@ branch = "next2"
 catalog_keys = ["ngengine"]
 pin_keys = ["angle", "basisUniversal", "box2d4j", "imagewebp", "libjglios", "mokavm", "nanosvgChicoryJava",
     "ngePlatform", "nostr4j", "nostrads", "stbImage", "stbTruetype"]
-artifacts = ["org.ngengine:jme3-core", "org.ngengine:nge-core"]
+artifacts = ["org.ngengine:jme3-core", "org.ngengine:nge-core", "org.ngengine:jme3-basis-plugin",
+    "org.ngengine:jme3-nativeimage-plugin",
+    "org.ngengine.tiled-basis-texture-encoder:org.ngengine.tiled-basis-texture-encoder.gradle.plugin:pom",
+    "org.ngengine.nativeimage:org.ngengine.nativeimage.gradle.plugin:pom"]
+historical_artifacts = { "0.2.0" = ["org.ngengine:jme3-core", "org.ngengine:nge-core"] }
 depends_on = [
     "angle-builder", "box2d4j", "image-webp-decoder", "jBasisUniversalDecoder",
     "libJGLIOS", "mokavm", "nanosvg-chicory-java", "nge-platforms",
@@ -122,7 +126,8 @@ publisher_workflow = "release.yml"
 publisher_name = "Release"
 branch = "master"
 catalog_keys = ["basisUniversal"]
-artifacts = ["org.ngengine.basis:jbasis-universal-decoder", "org.ngengine.basis:basis-gradle-plugin"]
+artifacts = ["org.ngengine.basis:jbasis-universal-decoder", "org.ngengine.basis:basis-gradle-plugin",
+    "org.ngengine.basis.texture-encoder:org.ngengine.basis.texture-encoder.gradle.plugin:pom"]
 baseline_tag = "0.1"
 
 [repositories.libdatachannel-java]
@@ -143,7 +148,8 @@ branch = "master"
 catalog_keys = ["libjglios"]
 artifacts = ["org.ngengine:libjglios-core-ios", "org.ngengine:libjglios-gradle-plugin",
     "org.ngengine:libjglios-angle-ios", "org.ngengine:libjglios-gles-ios",
-    "org.ngengine:libjglios-openal-ios", "org.ngengine:libjglios-sdl3-ios"]
+    "org.ngengine:libjglios-openal-ios", "org.ngengine:libjglios-sdl3-ios",
+    "org.ngengine.libjglios:org.ngengine.libjglios.gradle.plugin:pom"]
 
 [repositories.mokavm]
 publisher = "github-release"
@@ -152,7 +158,7 @@ publisher_name = "Publish MokaVM"
 branch = "master"
 catalog_keys = ["mokavm"]
 artifacts = ["org.ngengine:mokavm-core", "org.ngengine:mokavm-classlib", "org.ngengine:mokavm-tooling",
-    "org.ngengine:mokavm-jso", "org.ngengine:mokavm-jso-apis", "org.ngengine:mokavm-junit",
+    "org.ngengine:mokavm-jso", "org.ngengine:mokavm-jso-apis", "org.ngengine:mokavm-junit", "org.ngengine:mokavm-gradle-plugin",
     "org.ngengine.mokavm:org.ngengine.mokavm.gradle.plugin:pom"]
 
 [repositories.nanosvg-chicory-java]

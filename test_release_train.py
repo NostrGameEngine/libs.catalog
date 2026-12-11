@@ -9,7 +9,7 @@ from unittest import mock
 from urllib.error import HTTPError
 
 from release_train import (
-    RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, api, artifact_paths, build_plan, central_has, central_has_any,
+    RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, api, artifact_paths, baseline_artifacts, build_plan, central_has, central_has_any,
     execute, load_manifest, native_version_preflight, order_repositories,
     show_plan, version_core, workflow_blocker,
 )
@@ -33,6 +33,15 @@ class ReleasePlanTest(unittest.TestCase):
     def test_marketplace_marker_only_requires_its_pom(self):
         self.assertEqual({"test/org/example/0.1.0/example-0.1.0.pom"},
                          artifact_paths("test.org:example:pom", "0.1.0"))
+
+    def test_engine_legacy_baseline_does_not_exempt_plugins_from_new_releases(self):
+        engine = load_manifest(Path(__file__).with_name("release-train.toml"))["repositories"]["ngengine"]
+        self.assertEqual(["org.ngengine:jme3-core", "org.ngengine:nge-core"], baseline_artifacts(engine, "0.2.0"))
+        future = baseline_artifacts(engine, "0.3.0")
+        self.assertEqual(engine["artifacts"], future)
+        self.assertIn("org.ngengine:jme3-basis-plugin", future)
+        self.assertIn("org.ngengine:jme3-nativeimage-plugin", future)
+        self.assertEqual(2, sum(x.endswith(".gradle.plugin:pom") for x in future))
 
     def test_angle_checks_every_native_classifier_and_deduplicates_the_pom(self):
         coords = load_manifest(Path(__file__).with_name("release-train.toml"))["repositories"]["angle-builder"]["artifacts"]

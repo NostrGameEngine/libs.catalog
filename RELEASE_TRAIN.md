@@ -19,6 +19,9 @@ Required Maven assets may be listed as `group:artifact`,
 `group:artifact:extension`, or `group:artifact:extension:classifier`.
 The train waits for every declared asset; for example, ANGLE needs all six
 platform classifiers as well as its main JAR and POM.
+An audited `historical_artifacts` entry applies only to checking an exact older
+baseline version. New releases always require the full `artifacts` list,
+including the implementation JAR and marker POM of each declared Gradle plugin.
 An unchanged repository retains the version of its last published and available tag.
 The dry run flags a missing or disabled workflow, a mismatched release branch
 or tag, a missing artifact, or a target version which cannot be safely used.
