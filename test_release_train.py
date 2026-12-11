@@ -61,6 +61,36 @@ class ReleasePlanTest(unittest.TestCase):
             self.assertEqual({"status": "previous"}, json.loads(path.read_text()))
             self.assertEqual([path], list(path.parent.iterdir()))
 
+    def test_resume_recovers_an_accepted_dispatch_when_the_response_was_lost(self):
+        commit, catalog = "a" * 40, "b" * 40
+        row = dict(repo="ngengine", decision="release", branch="next2", head=commit,
+                   proposed="0.3.0", workflow="release-train.yml")
+        identity = "0123abcdef45-ngengine"
+        state = dict(id="0123abcdef45", plan={"repositories": [row]}, catalog=catalog, progress={})
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "train.json"
+
+            def lost_response(url, payload):
+                self.assertTrue(url.endswith("/dispatch-release-train.yml/dispatches"))
+                self.assertEqual(identity, payload["inputs"]["train_id"])
+                persisted = json.loads(path.read_text())["progress"]["ngengine"]
+                self.assertEqual({"identity": identity, "catalog_sha": catalog}, persisted)
+                raise TimeoutError("dispatch response lost")
+
+            with mock.patch("release_train.branch_sha", return_value=commit), \
+                    mock.patch("release_train.api", side_effect=lost_response), \
+                    self.assertRaisesRegex(TimeoutError, "dispatch response lost"):
+                execute(path, state, 10)
+
+            run = {"id": 42, "display_title": f"Release train {identity}"}
+            failure = {"status": "completed", "conclusion": "failure", "html_url": "https://example.test/42"}
+            with mock.patch("release_train.api", side_effect=[{"workflow_runs": [run]}, failure]) as request, \
+                    contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(TrainError, "downstream"):
+                execute(path, json.loads(path.read_text()), 10)
+            self.assertTrue(all(len(call.args) == 1 for call in request.call_args_list))
+            self.assertEqual(42, json.loads(path.read_text())["progress"]["ngengine"]["run"])
+
     def test_dependencies_release_before_consumers_and_are_not_duplicated(self):
         manifest = {"engine": {"pin_keys": ["alpha", "beta"]},
                     "A": {"catalog_keys": ["alpha"], "depends_on": ["B"]},
