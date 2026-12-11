@@ -2,6 +2,10 @@ plugins {
     id 'maven-publish'
 }
 
+group = 'org.ngengine.test'
+version = providers.gradleProperty('fixtureVersion').getOrElse('1.0.0')
+publishing.publications.create('fixture', MavenPublication)
+
 apply from: '../nge-release-repositories.gradle'
 
 def development = providers.gradleProperty('development').map { it.toBoolean() }.getOrElse(false)
@@ -21,6 +25,10 @@ tasks.register('verifyRepositoryPolicy') {
             assert repositories.getByName('ngeStaging').url == uri('https://maven.ngengine.org/staging/')
             assert publishing.repositories.collect { it.name } == ['ngeStaging']
             assert publishing.repositories.getByName('ngeStaging').url == uri('https://maven.ngengine.org/staging/')
+        } else if (providers.gradleProperty('ngeRegistryToken').orNull?.trim()) {
+            assert publishing.repositories.collect { it.name } == ['ngeRegistry']
+            def destination = version.toString().endsWith('-SNAPSHOT') ? 'snapshots' : 'releases'
+            assert publishing.repositories.getByName('ngeRegistry').url == uri("https://maven.ngengine.org/${destination}/")
         } else {
             assert publishing.repositories.isEmpty()
         }
