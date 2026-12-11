@@ -40,9 +40,13 @@ repository never publishes merely to refresh its catalog entry.
 ## Trust and deployment
 
 * The server identity needs **Actions: write** on `libs.catalog` only, and the
-  ability to read the public repository metadata and run status. The short relay
-  validates the allowlist, branch and immutable SHA before dispatching just
-  `release-train.yml`. It does not publish or edit code.
+  ability to read the public repository metadata and run status. Set the
+  repository variable `RELEASE_TRAIN_SCHEDULER_ACTOR` to the exact login of that
+  dedicated identity (including `[bot]` for an App). The relay rejects missing
+  configuration, other actors, and reruns initiated by anyone else before
+  opening the protected environment. It then validates the repository allowlist,
+  branch and immutable SHA before dispatching just `release-train.yml`.
+  It does not publish or edit code.
   GitHub does not offer a permission for one dispatch endpoint or one workflow;
   this scope also permits other Actions operations on `libs.catalog`. Keep its
   other workflows unprivileged or separately gated and grant no Contents write.
@@ -60,8 +64,10 @@ repository never publishes merely to refresh its catalog entry.
   signing and Maven deployment using its existing secrets. Do not give the app
   a branch-protection bypass. Required PR checks and reviews still apply.
 * The target's receipt job only sees the result of its known stable release
-  workflow. `RELEASE_CATALOG_REPORT_TOKEN` can dispatch in this repository, not
-  edit source. The recorder verifies the tag, commit and Central files before
+  workflow. `RELEASE_CATALOG_REPORT_TOKEN` must use a separate identity from
+  the scheduler, with Actions write on this repository and no Contents write.
+  The relay rejects the receipt identity even though both tokens can call the
+  dispatch API. The recorder verifies the tag, commit and Central files before
   updating only the mapped stable keys. The scheduler retries reconciliation
   after Maven replication if the first receipt was early.
 * The legacy all-repository Catalog refresh is separate from the train. If still
