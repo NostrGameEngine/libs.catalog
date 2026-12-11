@@ -16,8 +16,8 @@ scheduler derives edges from each consumed pin and its publishing repository;
 projects are not writable targets. Version families such as ANGLE and Box2D have
 their own numbering; give them explicit overrides rather than risking a downgrade.
 An unchanged repository retains the version of its last published and available tag.
-The dry run flags a missing adapter, a mismatched release branch or tag, a
-missing artifact, or a target version which cannot be safely used.
+The dry run flags a missing or disabled workflow, a mismatched release branch
+or tag, a missing artifact, or a target version which cannot be safely used.
 If an unchanged dependency's catalog pin is stale, reconcile it with the
 verified, already published release before executing the train. A skipped
 repository never publishes merely to refresh its catalog entry.

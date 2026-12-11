@@ -4,7 +4,10 @@ import unittest
 from unittest import mock
 from urllib.error import HTTPError
 
-from release_train import TrainError, artifact_paths, build_plan, central_has, execute, order_repositories, show_plan, version_core
+from release_train import (
+    TrainError, artifact_paths, build_plan, central_has, execute, order_repositories,
+    show_plan, version_core, workflow_blocker,
+)
 from release_train_workflow import update_versions, validated_request
 
 
@@ -67,6 +70,27 @@ class ReleasePlanTest(unittest.TestCase):
             with mock.patch("release_train.api") as api, self.assertRaises(TrainError):
                 execute(None, {"plan": plan}, 10)
             api.assert_not_called()
+
+    def test_inactive_publisher_blocks_releasing_without_writing(self):
+        with mock.patch("release_train.api", side_effect=[
+                {"state": "active"}, {"path": "release-train.yml"}, {"state": "disabled_inactivity"}]) as api:
+            blocker = workflow_blocker("bolt11", {"publisher_workflow": "build.yml"}, "b" * 40)
+        self.assertIn("Publisher workflow is not active", blocker)
+        self.assertIn("disabled_inactivity", blocker)
+        self.assertTrue(all(len(call.args) == 1 for call in api.call_args_list))
+
+    def test_workflow_preflight_requires_the_receipt_and_a_validated_branch(self):
+        active = {"state": "active"}
+        file = {"type": "file"}
+        publisher = {"publisher_workflow": "build.yml", "validation_workflow": "check.yml"}
+        with mock.patch("release_train.api", side_effect=[active, file, active, file, None]):
+            self.assertIn("Catalog receipt workflow is not installed",
+                          workflow_blocker("bolt11", publisher, "a" * 40))
+        with mock.patch("release_train.api", side_effect=[active, file, active, file, active, active, None]):
+            self.assertIn("Catalog validation workflow is absent",
+                          workflow_blocker("bolt11", publisher, "a" * 40))
+        with mock.patch("release_train.api", side_effect=[active, file, active, file, active, active, file]):
+            self.assertIsNone(workflow_blocker("bolt11", publisher, "a" * 40))
 
     def test_resume_waits_for_the_publisher_and_catalog_without_dispatching_twice(self):
         commit, before, after = "a" * 40, "b" * 40, "c" * 40
