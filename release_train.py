@@ -25,6 +25,7 @@ ORG = "NostrGameEngine"
 CATALOG = "libs.catalog"
 RELAY_WORKFLOW = "dispatch-release-train.yml"
 CENTRAL = "https://repo.maven.apache.org/maven2"
+NGE_STAGING = "https://maven.ngengine.org/staging"
 CENTRAL_ATTEMPTS = 6
 DEFAULT_RELEASE_TIMEOUT = 48 * 60 * 60
 VERSION = re.compile(r"[0-9][0-9A-Za-z]*(?:[.-][0-9A-Za-z]+)*\Z")
@@ -191,6 +192,25 @@ def central_has(coordinates, version):
 def central_has_any(coordinates, version):
     poms = dict.fromkeys(":".join(coordinate.split(":", 2)[:2]) + ":pom" for coordinate in coordinates)
     return any(central_has([pom], version) for pom in poms)
+
+
+def missing_staging_artifacts(coordinates, version):
+    if not VERSION.fullmatch(version) or re.search(r"(?i)-(?:snapshot|rc)(?:[.-]|$)", version):
+        raise TrainError("Staging uses the final Maven version, without an RC or snapshot suffix")
+    missing = []
+    for path in sorted({path for coordinate in coordinates for path in artifact_paths(coordinate, version)}):
+        url = f"{NGE_STAGING}/{path}"
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=15) as result:
+                if result.geturl() != url or not 200 <= result.status < 300:
+                    raise TrainError(f"Unexpected Maven staging response while checking {path}")
+        except urllib.error.HTTPError as error:
+            error.close()
+            if error.code == 404:
+                missing.append(path)
+            else:
+                raise TrainError(f"Maven staging HTTP {error.code} while checking {path}") from error
+    return missing
 
 
 def baseline_artifacts(definition, published_version):
@@ -404,7 +424,23 @@ def workflow_blocker(repo, definition, source_sha):
     return None
 
 
-def build_plan(cfg, batch, overrides):
+def next_release_version(previous, files):
+    match = re.fullmatch(r"(\d+)\.(\d+)(?:\.(\d+))?(.*)", previous)
+    if not match:
+        raise TrainError(f"Cannot increment {previous}; supply a version override")
+    major, minor, patch = (int(match[i] or 0) for i in range(1, 4))
+    suffix = match[4]
+    # Compatibility signals win; use a patch by default when the scope is uncertain.
+    substantial = len(files) >= 25 or any(
+        file.get("status") == "removed" and file["filename"].endswith((".java", ".kt"))
+        and "/src/main/" in "/" + file["filename"] for file in files
+    )
+    if substantial or patch == 0 and match[3] is None:
+        return f"{major}.{minor + 1}" + (".0" if match[3] is not None else "") + suffix
+    return f"{major}.{minor}.{patch + 1}{suffix}"
+
+
+def build_plan(cfg, batch, overrides, *, inspect=None, engine_branch=None, candidate=False, exclude_root=False):
     repositories = cfg["repositories"]
     unknown = overrides.keys() - repositories.keys()
     if unknown:
@@ -413,18 +449,35 @@ def build_plan(cfg, batch, overrides):
     root = cfg["root"]
     ordered = order_repositories(repositories, root)
     for repo in ordered:
+        if inspect:
+            inspect(repo)
         item = repositories[repo]
-        branch = item["branch"]
-        row = dict(repo=repo, branch=branch, head=branch_sha(repo, branch), previous="–", proposed="–",
+        branch = engine_branch if repo == root and engine_branch is not None else item["branch"]
+        row = dict(repo=repo, branch=branch, head=branch_sha(repo, branch), previous="–", proposed="–", tag_prefix="",
                    decision="blocked", reason="", workflow=item.get("workflow", "release-train.yml"),
                    artifacts=item["artifacts"], catalog_keys=item.get("catalog_keys", []),
                    publisher_workflow=item.get("publisher_workflow"))
         rows.append(row)
+        if repo == root and exclude_root:
+            row.update(decision="skip", reason="Engine publication is not enabled on this train", catalog_keys=[])
+            continue
         release = api(repo_path(repo, "releases/latest"), optional=True)
+        if release is None and candidate:
+            row.update(proposed=overrides.get(repo, batch or item.get("seed_version", "0.1.0")),
+                       reason="First GitHub release")
+            if not item.get("catalog_keys") or not item.get("publisher_workflow"):
+                row["reason"] = "No validated publication adapter for this repository"
+                continue
+            if central_has_any(item["artifacts"], row["proposed"]):
+                row["reason"] = "Target version already exists in Maven Central; choose a different seed"
+                continue
+            row.update(decision="release")
+            continue
         if release is None and not item.get("baseline_tag"):
             row["reason"] = "No published release or audited baseline tag"
             continue
         tag = release["tag_name"] if release else item["baseline_tag"]
+        row["tag_prefix"] = "v" if tag.startswith("v") else ""
         previous = tag.removeprefix("v")
         row["previous"] = previous
         if not VERSION.fullmatch(previous) or not central_has(baseline_artifacts(item, previous), previous):
@@ -444,7 +497,7 @@ def build_plan(cfg, batch, overrides):
         if 0 < len(files) < 300 and all(file["filename"] in RELEASE_CONTROL_FILES for file in files):
             row.update(proposed=previous, decision="skip", reason="Only release-train workflows changed")
             continue
-        proposed = overrides.get(repo, batch)
+        proposed = overrides.get(repo) or batch or next_release_version(previous, files)
         row["proposed"] = proposed
         if version_core(proposed) <= version_core(previous):
             row["reason"] = "Version must increase; supply a repository-specific --version"
@@ -459,10 +512,11 @@ def build_plan(cfg, batch, overrides):
         if not item.get("publisher_workflow"):
             row["reason"] = "No validated publication adapter for this repository"
             continue
-        if api(repo_path(repo, f"git/ref/tags/{encode(proposed)}"), optional=True) or central_has_any(item["artifacts"], proposed):
+        target = row["tag_prefix"] + proposed if candidate else proposed
+        if api(repo_path(repo, f"git/ref/tags/{encode(target)}"), optional=True) or central_has_any(item["artifacts"], proposed):
             row["reason"] = "Target version already exists"
             continue
-        blocker = workflow_blocker(repo, item, row["head"])
+        blocker = None if candidate else workflow_blocker(repo, item, row["head"])
         if blocker:
             row["reason"] = blocker
             continue
@@ -474,7 +528,7 @@ def build_plan(cfg, batch, overrides):
     unavailable = set()
     blockers = []
     root_source = None
-    if repositories[root].get("audit_catalog"):
+    if not exclude_root and repositories[root].get("audit_catalog"):
         try:
             root_source = read_repository_catalog(root, repositories[root], rows[-1]["head"])
             blockers.extend(f"{root}: {issue}" for issue in
@@ -580,7 +634,11 @@ def wait_for(check, deadline, description, *, interval=20):
     raise TrainError(f"Timed out waiting for {description}; resume using the same state file")
 
 
-def execute(path, state, timeout):
+def execute(path, state, timeout, *, progress=None):
+    def report(repo, phase, run_id=None):
+        if progress:
+            progress(repo, phase, run_id)
+
     plan = state["plan"]
     if plan_is_blocked(plan):
         raise TrainError("The plan contains blockers; nothing was dispatched")
@@ -594,6 +652,7 @@ def execute(path, state, timeout):
         deadline = time.monotonic() + timeout
         identity = f"{state['id']}-{repo}"
         if record is None:
+            report(repo, "preparing")
             if branch_sha(repo, row["branch"]) != row["head"]:
                 raise TrainError(f"{repo}: release branch moved since planning")
             record = {"identity": identity, "catalog_sha": state["catalog"]}
@@ -625,6 +684,7 @@ def execute(path, state, timeout):
                                            f"{repo} catalog workflow {identity}")
             save_state(path, state)
         print(f"{repo}: waiting for catalog workflow {record['relay_run']}", flush=True)
+        report(repo, "checking", record["relay_run"])
 
         def successful_relay():
             run = api(repo_path(CATALOG, f"actions/runs/{record['relay_run']}"))
@@ -637,6 +697,7 @@ def execute(path, state, timeout):
             return True
 
         wait_for(successful_relay, deadline, f"{repo} catalog validation and publisher dispatch")
+        report(repo, "publishing")
 
         def publisher_and_central_ready():
             tag = row["proposed"]
@@ -647,14 +708,20 @@ def execute(path, state, timeout):
                 raise TrainError(f"{repo}: {tag} belongs to a different publication")
             sha = git_tag_sha(repo, tag)
             runs = publisher_runs(repo, row["publisher_workflow"], tag, sha)
-            if any(run["status"] == "completed" and run["conclusion"] == "success" for run in runs):
+            successful = next((run for run in runs
+                               if run["status"] == "completed" and run["conclusion"] == "success"), None)
+            if successful is not None:
                 record["published_sha"] = sha
+                report(repo, "central", successful.get("id"))
                 return central_has(row["artifacts"], tag)
             if runs and all(run["status"] == "completed" for run in runs):
                 raise TrainError(f"{repo}: publication workflow did not succeed")
+            if runs:
+                report(repo, "publishing", runs[0].get("id"))
             return False
 
         wait_for(publisher_and_central_ready, deadline, f"{repo} publisher and Maven Central artifacts", interval=120)
+        report(repo, "catalog")
 
         def verified_catalog():
             sha = branch_sha(CATALOG, "main")
@@ -683,6 +750,7 @@ def execute(path, state, timeout):
         state["catalog"] = wait_for(verify_or_reconcile_catalog, deadline, f"{repo} catalog update", interval=60)
         record["finished"] = True
         save_state(path, state)
+        report(repo, "done")
         print(f"{repo}: {row['proposed']} verified in Maven Central and catalog", flush=True)
 
 
@@ -693,12 +761,14 @@ def main():
     parser.add_argument("--manifest", type=Path, default=Path(__file__).with_name("release-train.toml"))
     parser.add_argument("--execute", action="store_true", help="Publish: without this flag only read-only planning runs")
     parser.add_argument("--dry-run", action="store_true", help="Explicitly request read-only planning")
+    parser.add_argument("--check-staging", action="store_true",
+                        help="Read-only check of the planned release artifacts on NGE staging")
     parser.add_argument("--state", type=Path, default=Path("release-train-state.json"))
     parser.add_argument("--timeout", type=int, default=DEFAULT_RELEASE_TIMEOUT,
                         help="Maximum wait per repo in seconds (default: 48 hours)")
     args = parser.parse_args()
-    if args.execute and args.dry_run:
-        parser.error("--execute and --dry-run are mutually exclusive")
+    if args.execute and (args.dry_run or args.check_staging):
+        parser.error("--execute cannot be combined with a read-only mode")
     if not VERSION.fullmatch(args.batch) or args.batch.upper().endswith("-SNAPSHOT") or args.timeout < 1:
         parser.error("Use a stable version and a positive timeout")
     overrides = {}
@@ -708,7 +778,23 @@ def main():
             parser.error("--version requires a unique REPO=stable-version")
         overrides[repo] = version
     if not args.execute:
-        show_plan(build_plan(load_manifest(args.manifest), args.batch, overrides))
+        plan = build_plan(load_manifest(args.manifest), args.batch, overrides)
+        show_plan(plan)
+        if args.check_staging:
+            if plan_is_blocked(plan):
+                raise TrainError("The plan contains blockers; staging was not checked")
+            missing = False
+            for row in plan["repositories"]:
+                if row["decision"] != "release":
+                    continue
+                paths = missing_staging_artifacts(row["artifacts"], row["proposed"])
+                print(f"{row['repo']} {row['proposed']}: {len(paths)} missing staged artifact(s)" if paths else
+                      f"{row['repo']} {row['proposed']}: all expected artifacts are on NGE staging")
+                for path in paths:
+                    print(f"  {NGE_STAGING}/{path}")
+                missing |= bool(paths)
+            if missing:
+                raise TrainError("The staging inventory is incomplete")
         return
     if not os.environ.get("GH_TOKEN"):
         parser.error("Set GH_TOKEN to the dedicated catalog Actions credential before using --execute")

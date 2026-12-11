@@ -1,0 +1,67 @@
+{% set job = status.current %}
+{% set phase_labels = {'queued':'Queued', 'inspecting':'Checking release plan', 'planned':'Ready to release',
+                       'skip':'Skipped · already up to date', 'blocked':'Blocked', 'waiting':'Waiting for dependency',
+                       'preparing':'Preparing repository', 'checking':'Checking workflow and CI',
+                       'publishing':'Building and publishing', 'central':'Waiting for Maven Central',
+                       'catalog':'Updating catalog', 'done':'Published and verified',
+                       'staging':'Building candidate', 'staged':'Candidate ready to test'} %}
+<div id="activity" data-status-url="{{ url_for('activity') }}" data-phase="{{ job.status if job else 'idle' }}" data-manager="{{ 'yes' if login else 'no' }}">
+  <section class="panel latest" aria-labelledby="latest-heading">
+    <div>
+      <p class="eyebrow">Latest engine release</p>
+      {% if status.last_release %}
+        <h2 id="latest-heading">{{ status.last_release.tag }}</h2>
+        <time datetime="{{ status.last_release.published }}">{{ status.last_release.published[:10] }}</time>
+      {% else %}
+        <h2 id="latest-heading">NG Engine</h2>
+      {% endif %}
+    </div>
+    <nav aria-label="Release links">
+      <a href="https://github.com/NostrGameEngine/ngengine/releases/latest">GitHub release</a>
+      <a href="https://github.com/NostrGameEngine/libs.catalog/blob/main/libs.versions.toml">Version catalog</a>
+    </nav>
+  </section>
+  <section class="panel" aria-labelledby="progress-heading">
+    <div class="progress-header"><h2 id="progress-heading">Release activity</h2>
+      {% if job %}<span class="tag {{ job.status }}">{{ job.status }}</span>{% endif %}
+    </div>
+    {% if not status.real_enabled %}<p class="muted">Real releases are disabled on this server.</p>{% endif %}
+    {% if job %}
+      {% set terminal = ['planned', 'blocked', 'waiting', 'skip', 'done'] if job.dry_run or job.status == 'blocked' else ['skip', 'staged', 'done'] %}
+      {% set completed = job.steps | selectattr('phase', 'in', terminal) | list | length %}
+      <p>{{ 'Dry run' if job.dry_run else 'Release' }} <strong>{{ job.version }}</strong> · {{ job.message }}</p>
+      <progress aria-label="Repositories processed" value="{{ completed }}" max="{{ job.steps|length or 1 }}"></progress>
+      <p class="muted">{{ completed }} of {{ job.steps|length }} repositories processed</p>
+      <ol class="steps">
+        {% for step in job.steps %}
+          <li><div><a href="https://github.com/NostrGameEngine/{{ step.repo }}">{{ step.repo }}</a>
+            {% if step.version %}<span class="muted">{{ step.version }}</span>{% endif %}
+            {% if step.reason %}<small class="muted">{{ step.reason }}</small>{% endif %}
+            {% if step.phase == 'staged' and step.artifacts %}
+              <details><summary>Staging artifacts</summary><ul>
+              {% for coordinate in step.artifacts %}
+                {% set parts = coordinate.split(':') %}
+                <li><a href="https://maven.ngengine.org/staging/{{ parts[0]|replace('.', '/') }}/{{ parts[1] }}/{{ step.version }}/"><code>{{ coordinate }} · {{ step.version }}</code></a></li>
+              {% endfor %}
+              </ul></details>
+            {% endif %}</div>
+            <div class="phase {{ step.phase }}">{{ phase_labels.get(step.phase, step.phase) }}
+            {% if step.run_id %}
+              <a href="https://github.com/NostrGameEngine/{{ 'libs.catalog' if step.phase == 'checking' else step.repo }}/actions/runs/{{ step.run_id }}">Workflow</a>
+            {% endif %}</div></li>
+        {% endfor %}
+      </ol>
+      <h3>Progress log</h3>
+      {% if job.events %}
+        <ol class="events">
+        {% for event in job.events|reverse %}
+          <li><time datetime="{{ event.time }}">{{ event.time[11:19] }} UTC</time>
+            <strong>{{ event.repo }}</strong> {{ phase_labels.get(event.phase, event.phase) }}</li>
+        {% endfor %}
+        </ol>
+      {% else %}<p class="muted">Waiting for the scheduler.</p>{% endif %}
+    {% else %}
+      <p class="muted">No release job has been started on this server.</p>
+    {% endif %}
+  </section>
+</div>

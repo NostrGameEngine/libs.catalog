@@ -1,0 +1,11 @@
+services:
+  web:
+    networks:
+      default: {}
+      gateway:
+        aliases: [nge-release-portal.docker]
+
+networks:
+  gateway:
+    external: true
+    name: ${RELEASE_GATEWAY_NETWORK:-gateway}

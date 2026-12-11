@@ -1,0 +1,120 @@
+name: Dispatch a release candidate
+run-name: Candidate ${{ inputs.request }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      request: {type: string, required: true}
+      operation: {type: choice, options: [stage, promote], required: true}
+      repository: {type: string, required: true}
+      branch: {type: string, required: true}
+      source_sha: {type: string, required: true}
+      catalog_sha: {type: string, required: true}
+      version: {type: string, required: true}
+      tag_prefix: {type: string}
+      versions: {type: string, required: true}
+      candidate_sha: {type: string}
+
+permissions:
+  contents: read
+
+jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    permissions: {}
+    steps:
+      - env:
+          SCHEDULER_ACTOR: ${{ vars.RELEASE_TRAIN_SCHEDULER_ACTOR }}
+          TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+        run: |
+          test "$GITHUB_REPOSITORY" = NostrGameEngine/libs.catalog
+          test "$GITHUB_REF" = refs/heads/main
+          test -n "$SCHEDULER_ACTOR"
+          test "$GITHUB_ACTOR" = "$SCHEDULER_ACTOR"
+          test "$TRIGGERING_ACTOR" = "$SCHEDULER_ACTOR"
+  relay:
+    needs: authorize
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment: release-train-publisher
+    concurrency:
+      group: release-candidate-dispatch
+      cancel-in-progress: false
+    env:
+      TARGET_REPOSITORY: ${{ inputs.repository }}
+      TARGET_BRANCH: ${{ inputs.branch }}
+      OPERATION: ${{ inputs.operation }}
+      REQUEST_ID: ${{ inputs.request }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      CATALOG_SHA: ${{ inputs.catalog_sha }}
+      VERSION: ${{ inputs.version }}
+      TAG_PREFIX: ${{ inputs.tag_prefix }}
+      CANDIDATE_VERSIONS: ${{ inputs.versions }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      ALLOWED_ENGINE_BRANCH: ${{ vars.RELEASE_CANDIDATE_ENGINE_BRANCH }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate requested scope
+        id: request
+        run: python3 release_candidate_workflow.py validate
+      - name: Mint a repository-scoped publisher token
+        id: publisher
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_PUBLISHER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PUBLISHER_APP_PRIVATE_KEY }}
+          owner: NostrGameEngine
+          repositories: ${{ steps.request.outputs.repository }}
+          permission-contents: write
+          permission-actions: read
+      - name: Prepare or promote the exact candidate
+        env:
+          GH_TOKEN: ${{ steps.publisher.outputs.token }}
+        run: python3 release_candidate_workflow.py "$OPERATION"
+  dispatch:
+    needs: relay
+    if: inputs.operation == 'stage'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: release-train-dispatch
+    env:
+      TARGET_REPOSITORY: ${{ inputs.repository }}
+      TARGET_BRANCH: ${{ inputs.branch }}
+      OPERATION: ${{ inputs.operation }}
+      REQUEST_ID: ${{ inputs.request }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      CATALOG_SHA: ${{ inputs.catalog_sha }}
+      VERSION: ${{ inputs.version }}
+      TAG_PREFIX: ${{ inputs.tag_prefix }}
+      CANDIDATE_VERSIONS: ${{ inputs.versions }}
+      CANDIDATE_SHA: ${{ inputs.candidate_sha }}
+      ALLOWED_ENGINE_BRANCH: ${{ vars.RELEASE_CANDIDATE_ENGINE_BRANCH }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Validate requested scope
+        id: request
+        run: python3 release_candidate_workflow.py validate
+      - name: Mint a repository-scoped dispatch token
+        id: dispatcher
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_DISPATCH_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_DISPATCH_APP_PRIVATE_KEY }}
+          owner: NostrGameEngine
+          repositories: ${{ steps.request.outputs.repository }}
+          permission-actions: write
+          permission-contents: read
+      - name: Dispatch the repository candidate build
+        env:
+          GH_TOKEN: ${{ steps.dispatcher.outputs.token }}
+        run: python3 release_candidate_workflow.py dispatch

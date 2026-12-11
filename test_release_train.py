@@ -16,7 +16,7 @@ from release_train import (
     DEFAULT_RELEASE_TIMEOUT, RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, align_catalog_pins, api,
     artifact_paths, baseline_artifacts,
     build_plan, catalog_coverage_issues, catalog_pin_bindings, central_has, central_has_any,
-    execute, load_manifest, locked_state, native_version_preflight, order_repositories,
+    execute, load_manifest, locked_state, missing_staging_artifacts, native_version_preflight, order_repositories,
     save_state, show_plan, update_versions, version_core, wait_for, workflow_blocker,
 )
 from release_train_workflow import record_publication, validated_request
@@ -75,6 +75,27 @@ class PublisherWorkflowTest(unittest.TestCase):
 
 
 class ReleasePlanTest(unittest.TestCase):
+    def test_candidate_checks_use_the_staging_host_and_final_artifact_version(self):
+        requested = []
+
+        def exists(request, **_):
+            self.assertEqual("HEAD", request.get_method())
+            url = request.full_url
+            requested.append(url)
+            if url.endswith("-natives-linux.jar"):
+                raise HTTPError(url, 404, "Missing", None, io.BytesIO())
+            return contextlib.nullcontext(mock.Mock(status=200, **{"geturl.return_value": url}))
+
+        with mock.patch("release_train.urllib.request.urlopen", side_effect=exists):
+            self.assertEqual(["org/ngengine/example/1.2.3/example-1.2.3-natives-linux.jar"],
+                             missing_staging_artifacts(["org.ngengine:example:jar:natives-linux"], "1.2.3"))
+            self.assertTrue(all(url.startswith("https://maven.ngengine.org/staging/") for url in requested))
+            self.assertIn("https://maven.ngengine.org/staging/org/ngengine/example/1.2.3/example-1.2.3.pom",
+                          requested)
+            for version in ("1.2.3-RC", "1.2.3-SNAPSHOT"):
+                with self.assertRaisesRegex(TrainError, "final Maven version"):
+                    missing_staging_artifacts(["org.ngengine:example"], version)
+
     def test_server_wait_can_outlast_a_day_of_maven_replication(self):
         elapsed = 0
         checks = 0
@@ -522,7 +543,7 @@ new-plugin = { id = "org.ngengine.new", version.ref = "unknown" }
                        body=f"Release train {payload['train_id']}; catalog {payload['catalog_sha']}.")
         older_publisher = dict(status="completed", conclusion="success", event="release",
                                head_branch="0.2.0", head_sha=sha)
-        with mock.patch("release_train_workflow.api", return_value=release), \
+        with mock.patch("release_train_workflow.api", side_effect=[release, None]), \
                 mock.patch("release_train_workflow.git_tag_sha", return_value=sha), \
                 mock.patch("release_train.api", return_value={"workflow_runs": [older_publisher]}), \
                 mock.patch("release_train_workflow.central_has") as central, \

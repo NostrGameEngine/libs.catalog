@@ -1,0 +1,23 @@
+services:
+  web:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: web
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://release.ngengine.org}
+      RELEASE_PUBLIC_ONLY: 'true'
+    networks:
+      gateway:
+        aliases: [nge-release-portal.docker]
+
+networks:
+  gateway:
+    external: true
+    name: ${RELEASE_GATEWAY_NETWORK:-gateway}

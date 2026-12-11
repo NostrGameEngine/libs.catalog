@@ -40,13 +40,16 @@ def validated_request(environ):
 
 def record_publication(repo, definition, payload):
     version = payload["version"]
-    release = api(repo_path(repo, f"releases/tags/{encode(version)}"))
-    if release["draft"] or release["prerelease"] or git_tag_sha(repo, version) != payload["source_sha"]:
-        raise TrainError(f"{repo}: release tag is not a stable publication for the reported SHA")
     marker = f"Release train {payload['train_id']}; catalog {payload['catalog_sha']}."
-    if (release.get("body") or "").strip() != marker:
+    releases = [(tag, api(repo_path(repo, f"releases/tags/{encode(tag)}"), optional=True))
+                for tag in (version, "v" + version)]
+    matching = [(tag, release) for tag, release in releases if release and (release.get("body") or "").strip() == marker]
+    if len(matching) != 1:
         raise TrainError(f"{repo}: the published release does not match the reported train")
-    published_runs = publisher_runs(repo, definition["publisher_workflow"], version, payload["source_sha"])
+    tag, release = matching[0]
+    if release["draft"] or release["prerelease"] or git_tag_sha(repo, tag) != payload["source_sha"]:
+        raise TrainError(f"{repo}: release tag is not a stable publication for the reported SHA")
+    published_runs = publisher_runs(repo, definition["publisher_workflow"], tag, payload["source_sha"])
     if not any(run["status"] == "completed" and run["conclusion"] == "success"
                for run in published_runs):
         raise TrainError(f"{repo}: the publisher has not succeeded for the reported release")
@@ -299,7 +302,7 @@ def notify_catalog():
             or run["path"].partition("@")[0] != f".github/workflows/{definition['publisher_workflow']}"):
         return
     tag = run.get("head_branch")
-    if not tag or not VERSION.fullmatch(tag):
+    if not tag or not VERSION.fullmatch(tag.removeprefix("v")):
         return
     release = api(repo_path(repo, f"releases/tags/{encode(tag)}"), optional=True)
     if not release or release["draft"] or release["prerelease"] or git_tag_sha(repo, tag) != run["head_sha"]:
@@ -310,7 +313,7 @@ def notify_catalog():
         return
     api(repo_path(CATALOG, "actions/workflows/record-release-train.yml/dispatches"), {
         "ref": "main", "inputs": {
-            "repository": repo, "train_id": marker[1], "version": tag,
+            "repository": repo, "train_id": marker[1], "version": tag.removeprefix("v"),
             "source_sha": run["head_sha"], "catalog_sha": marker[2],
         },
     })

@@ -1,0 +1,8 @@
+**
+!Containerfile
+!release_train.py
+!release-train.toml
+!release_portal/
+!release_portal/**
+release_portal/**/__pycache__/
+release_portal/**/tests.py

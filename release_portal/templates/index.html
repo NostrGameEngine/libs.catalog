@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>NGE Release Train</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='dashboard.css') }}">
+  <script defer src="{{ url_for('static', filename='dashboard.js') }}"></script>
+</head>
+<body>
+  <header class="top">
+    <div><p class="eyebrow">Nostr Game Engine / Build operations</p><h1>Release control</h1></div>
+    {% if login %}
+      <form method="post" action="{{ url_for('logout') }}">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <button class="secondary" type="submit">Sign out · {{ login }}</button>
+      </form>
+    {% endif %}
+  </header>
+  <main>
+    {% set job = status.current %}
+    <section class="panel console" aria-labelledby="start-heading">
+      <div class="console-copy">
+        <p class="eyebrow"><span class="led"></span> Release console</p>
+        <h2 id="start-heading">From candidate to release</h2>
+        <p class="muted">Preview version changes, test staged artifacts, then approve publication.</p>
+      </div>
+      {% if login and (not job or job.status not in ['queued', 'running', 'awaiting-stage', 'awaiting-promotion']) and not status.can_resume %}
+        <form id="release-form" method="post" action="{{ url_for('release') }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <label>Engine branch <select name="branch">{% for branch in branches %}<option>{{ branch }}</option>{% endfor %}</select></label>
+          <label class="check"><input type="checkbox" name="dry_run" value="yes"> Dry run</label>
+          <button type="submit" class="button power"><span class="power-icon" aria-hidden="true"></span> Plan release</button>
+        </form>
+      {% elif not login and not public_only %}
+        <a class="button power" href="{{ url_for('auth_start') }}"><span class="power-icon" aria-hidden="true"></span> Sign in with GitHub</a>
+      {% endif %}
+    </section>
+    {% if login and job and job.status == 'awaiting-stage' %}
+      <section class="panel" aria-labelledby="review-heading">
+        <h2 id="review-heading">Review versions</h2>
+        <form method="post" action="{{ url_for('advance', action='stage') }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}">
+          <input type="hidden" name="job" value="{{ job.id }}">
+          <div class="version-grid">
+          {% for step in job.steps if step.phase in ['planned', 'blocked', 'waiting'] %}
+            <label for="version-{{ step.repo }}"><strong>{{ step.repo }}</strong><small class="muted">{{ step.reason }}</small></label>
+            <span class="muted">{{ step.previous }}</span>
+            <span aria-hidden="true">→</span>
+            {% if step.phase in ['planned', 'blocked'] and step.version %}
+              <input id="version-{{ step.repo }}" name="version-{{ step.repo }}" maxlength="64" required value="{{ step.version }}" autocomplete="off">
+            {% else %}
+              <span class="muted">{{ step.version or '—' }}</span>
+            {% endif %}
+          {% endfor %}
+          </div>
+          {% if job.dry_run or status.real_enabled %}
+            <button type="submit">{{ 'Check dry run' if job.dry_run else 'Build release candidate' }}</button>
+          {% else %}
+            <p class="muted">Publications are disabled. Cancel and select Dry run to validate without writing.</p>
+          {% endif %}
+        </form>
+      </section>
+    {% endif %}
+    {% if login and job and (job.status in ['awaiting-stage', 'awaiting-promotion', 'blocked', 'failed'] or status.can_resume) %}
+      <section class="actions" aria-label="Release approvals">
+        {% if job.status == 'awaiting-promotion' and status.real_enabled %}
+          <form method="post" action="{{ url_for('advance', action='promote') }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="job" value="{{ job.id }}">
+            <button type="submit">Approve final publication</button>
+          </form>
+        {% endif %}
+        {% if status.can_resume %}
+          <form method="post" action="{{ url_for('advance', action='resume') }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="job" value="{{ job.id }}">
+            <button class="secondary" type="submit">Resume release</button>
+          </form>
+        {% endif %}
+        <form method="post" action="{{ url_for('advance', action='cancel') }}">
+          <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="job" value="{{ job.id }}">
+          <button class="secondary" type="submit">Cancel train</button>
+        </form>
+      </section>
+    {% endif %}
+    {% include 'activity.html' %}
+  </main>
+</body>
+</html>

@@ -1,0 +1,55 @@
+services:
+  scheduler:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: scheduler
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+    environment:
+      RELEASE_MANAGER_IDS: ${RELEASE_MANAGER_IDS:?Set the allowed numeric GitHub IDs}
+      RELEASES_ENABLED: ${RELEASES_ENABLED:-false}
+      RELEASE_CANDIDATE_ENGINE_ENABLED: ${RELEASE_CANDIDATE_ENGINE_ENABLED:-false}
+    volumes:
+      - train-state:/state
+      - train-status:/status
+      - train-ipc:/ipc
+    secrets: [gh_token]
+  web:
+    build:
+      context: .
+      dockerfile: Containerfile
+      target: web
+    depends_on: [scheduler]
+    restart: unless-stopped
+    init: true
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ['no-new-privileges:true']
+    tmpfs: ['/tmp:rw,noexec,nosuid,nodev,size=16m,mode=1777']
+    ports: ['127.0.0.1:${RELEASE_PORT:-8080}:8080']
+    environment:
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://release.ngengine.org}
+      RELEASE_MANAGER_IDS: ${RELEASE_MANAGER_IDS:?Set the allowed numeric GitHub IDs}
+      GITHUB_OAUTH_CLIENT_ID: ${GITHUB_OAUTH_CLIENT_ID:?Set the GitHub OAuth App client ID}
+    volumes:
+      - train-status:/status:ro
+      - train-ipc:/ipc:ro
+    secrets: [github_oauth_client_secret, session_key]
+
+secrets:
+  gh_token:
+    file: ${RELEASE_GH_TOKEN_FILE:?Set a private token file outside the repository}
+  github_oauth_client_secret:
+    file: ${RELEASE_GITHUB_OAUTH_SECRET_FILE:?Set a private OAuth secret file outside the repository}
+  session_key:
+    file: ${RELEASE_SESSION_KEY_FILE:?Set a private random session key file outside the repository}
+
+volumes:
+  train-state:
+  train-status:
+  train-ipc:

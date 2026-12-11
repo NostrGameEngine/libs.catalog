@@ -4,11 +4,17 @@ on:
   pull_request:
     paths:
       - 'release_train*.py'
+      - 'release_candidate_workflow.py'
       - 'render_release_workflows.py'
       - 'test_release_train.py'
       - 'release-train.toml'
-      - 'RELEASE_TRAIN.md'
+      - 'release_portal/**'
+      - 'Containerfile'
+      - 'compose.yaml'
+      - 'compose.preview.yaml'
+      - 'compose.gateway.yaml'
       - '.github/workflows/*release-train*.yml'
+      - '.github/workflows/dispatch-release-candidate.yml'
   workflow_dispatch:
     inputs:
       version:
@@ -37,6 +43,10 @@ jobs:
           python-version: '3.12'
       - name: Test release planning and dispatch guards
         run: python3 -m unittest -v
+      - name: Test release dashboard and durable scheduling
+        run: |
+          python3 -m pip install -r release_portal/requirements.txt
+          python3 -m unittest -v release_portal.tests
       - name: Inspect public releases without dispatching
         if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
         env:
