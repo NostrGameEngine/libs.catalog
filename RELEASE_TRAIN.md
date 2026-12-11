@@ -66,8 +66,13 @@ repository never publishes merely to refresh its catalog entry.
   after Maven replication if the first receipt was early.
 * The legacy all-repository Catalog refresh is separate from the train. If still
   needed, configure `NGE_CATALOG_REFRESH_ACTORS` with a JSON array of permitted
-  maintainer logins and move `CATALOG_PROPAGATION_TOKEN` into the protected
-  `catalog-legacy-propagation` environment. Do not list the scheduler identity.
+  maintainer logins and set a replacement `CATALOG_PROPAGATION_TOKEN` only in the
+  protected `catalog-legacy-propagation` environment. Do not list the scheduler
+  identity. Before issuing a server token with Actions write, revoke the old
+  token and remove any repository- or organization-scoped copy of the legacy
+  secret accessible to this repository. Do this even if propagation is disabled:
+  old workflow revisions do not have the current environment and actor guards.
+  If legacy refresh is no longer needed, do not create a replacement token.
   Its automatic push trigger additionally requires `NGE_PROPAGATE_CATALOG_ON_PUSH=true`;
   leave that off during rollout to avoid unrelated builds or snapshot deployments.
 * Install wrapper files on the default branch and, if different, the configured
