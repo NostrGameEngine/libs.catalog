@@ -1,0 +1,28 @@
+plugins {
+    id 'maven-publish'
+}
+
+apply from: '../nge-release-repositories.gradle'
+
+def development = providers.gradleProperty('development').map { it.toBoolean() }.getOrElse(false)
+ngeDependencyRepositories(repositories, development)
+
+if (ngeReleaseCandidate) {
+    ngeStagingPublication(publishing.repositories)
+}
+
+tasks.register('verifyRepositoryPolicy') {
+    doLast {
+        def expected = ngeReleaseCandidate ? ['ngeStaging', 'MavenRepo'] : (development
+                ? ['sonatypeSnapshots', 'ngeSnapshots', 'ngeStaging', 'MavenRepo'] : ['MavenRepo'])
+        assert repositories.names.toList().toSet() == expected.toSet()
+        assert repositories.collect { it.name } == expected
+        if (ngeReleaseCandidate) {
+            assert repositories.getByName('ngeStaging').url == uri('https://maven.ngengine.org/staging/')
+            assert publishing.repositories.collect { it.name } == ['ngeStaging']
+            assert publishing.repositories.getByName('ngeStaging').url == uri('https://maven.ngengine.org/staging/')
+        } else {
+            assert publishing.repositories.isEmpty()
+        }
+    }
+}
