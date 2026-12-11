@@ -199,6 +199,14 @@ def git_tag_sha(repo, tag):
     return target["sha"]
 
 
+def publisher_runs(repo, workflow, tag, sha):
+    runs = api(repo_path(repo, f"actions/workflows/{encode(workflow)}/runs"
+                              f"?event=release&head_sha={sha}&per_page=100"))["workflow_runs"]
+    # Different versions can point to the same commit, but each must publish its own artifacts.
+    return [run for run in runs if run.get("event") == "release"
+            and run.get("head_branch") == tag and run.get("head_sha") == sha]
+
+
 def read_catalog(ref):
     data = api(repo_path(CATALOG, f"contents/libs.versions.toml?ref={encode(ref)}"))
     return tomllib.loads(base64.b64decode(data["content"]).decode("utf-8"))["versions"]
@@ -554,8 +562,7 @@ def execute(path, state, timeout):
             if (release.get("body") or "").strip() != f"Release train {identity}; catalog {record['catalog_sha']}.":
                 raise TrainError(f"{repo}: {tag} belongs to a different publication")
             sha = git_tag_sha(repo, tag)
-            runs = api(repo_path(repo, f"actions/workflows/{encode(row['publisher_workflow'])}/runs"
-                                      f"?event=release&head_sha={sha}&per_page=100"))["workflow_runs"]
+            runs = publisher_runs(repo, row["publisher_workflow"], tag, sha)
             if any(run["status"] == "completed" and run["conclusion"] == "success" for run in runs):
                 record["published_sha"] = sha
                 return central_has(row["artifacts"], tag)
