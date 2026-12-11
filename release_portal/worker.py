@@ -181,7 +181,10 @@ class Scheduler:
                         raise TrainError("Stored release job does not match the approved plan")
                 elif operation == "stage":
                     original = self.job["plan"]
-                    plan = build_plan(self.config, None, self.job["overrides"], candidate=True,
+                    approved_versions = {row["repo"]: row["proposed"] for row in original["repositories"]
+                                         if row["decision"] == "release" and stable_version(row["proposed"])}
+                    approved_versions.update(self.job["overrides"])
+                    plan = build_plan(self.config, None, approved_versions, candidate=True,
                                       engine_branch=self.job["branch"], exclude_root=not self.allow_engine,
                                       inspect=lambda repo: self.progress(repo, "inspecting"))
                     self.set_plan(plan)
