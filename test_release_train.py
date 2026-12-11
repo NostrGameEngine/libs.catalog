@@ -11,9 +11,9 @@ from urllib.error import HTTPError
 from release_train import (
     RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, api, artifact_paths, baseline_artifacts, build_plan, central_has, central_has_any,
     execute, load_manifest, native_version_preflight, order_repositories,
-    show_plan, version_core, workflow_blocker,
+    show_plan, update_versions, version_core, workflow_blocker,
 )
-from release_train_workflow import update_versions, validated_request
+from release_train_workflow import validated_request
 
 
 class ReleasePlanTest(unittest.TestCase):
@@ -131,10 +131,62 @@ class ReleasePlanTest(unittest.TestCase):
 
     def test_execute_never_dispatches_a_plan_with_blockers(self):
         for plan in ({"repositories": [{"decision": "blocked"}]},
+                     {"repositories": [{"decision": "waiting"}]},
                      {"repositories": [{"decision": "skip"}], "blockers": ["stale pin"]}):
             with mock.patch("release_train.api") as api, self.assertRaises(TrainError):
                 execute(None, {"plan": plan}, 10)
             api.assert_not_called()
+
+    def test_dry_run_checks_pins_using_each_planned_dependency_release(self):
+        dependency = {
+            "branch": "master", "artifacts": ["org.ngengine:library"], "catalog_keys": ["library"],
+            "publisher_workflow": "build.yml",
+        }
+        engine = {
+            "branch": "next2", "artifacts": ["org.ngengine:engine"], "catalog_keys": ["engine"],
+            "publisher_workflow": "build.yml", "pin_aliases": {"engineLibrary": "library"},
+        }
+        cfg = {"root": "engine", "repositories": {"library": dependency, "engine": engine}}
+        source = "a" * 40
+        path = f"/repos/NostrGameEngine/engine/contents/gradle/libs.versions.toml?ref={source}"
+
+        for pin, expected in (("0.3.0", "release"), ("0.4.0", "blocked"),
+                              (None, "blocked"), ("0.3.0", "waiting")):
+            fixture = "[versions]\n" + (f'engineLibrary = "{pin}"\n' if pin else "")
+
+            def read(url, *, optional=False):
+                if url.endswith("/releases/latest"):
+                    return {"tag_name": "0.2.0"}
+                if "/compare/" in url:
+                    return {"status": "ahead", "ahead_by": 1, "files": [{"filename": "src/Main.java"}]}
+                if url.endswith("/git/ref/tags/0.3.0"):
+                    return None
+                self.assertEqual(path, url)
+                return {"type": "file", "encoding": "base64",
+                        "content": base64.b64encode(fixture.encode()).decode()}
+
+            def blocker(repo, definition, sha):
+                return "Release workflow is not installed" if repo == "library" and expected == "waiting" else None
+
+            with self.subTest(pin=pin, expected=expected), mock.patch("release_train.branch_sha", return_value=source), \
+                    mock.patch("release_train.git_tag_sha", return_value="b" * 40), \
+                    mock.patch("release_train.central_has", return_value=True), \
+                    mock.patch("release_train.central_has_any", return_value=False), \
+                    mock.patch("release_train.workflow_blocker", side_effect=blocker), \
+                    mock.patch("release_train.read_catalog", return_value={"library": "0.2.0", "engine": "0.2.0"}), \
+                    mock.patch("release_train.api", side_effect=read) as request:
+                before, after = build_plan(cfg, "0.3.0", {})["repositories"]
+                self.assertEqual(("engine", expected), (after["repo"], after["decision"]))
+                if expected == "blocked":
+                    self.assertIn("Catalog alignment would fail", after["reason"])
+                if expected == "waiting":
+                    self.assertEqual(("library", "blocked"), (before["repo"], before["decision"]))
+                    self.assertEqual("Waiting for library", after["reason"])
+                    self.assertFalse(any(call.args[0] == path for call in request.call_args_list))
+                else:
+                    self.assertEqual(("library", "release"), (before["repo"], before["decision"]))
+                    request.assert_any_call(path, optional=True)
+                self.assertTrue(all(len(call.args) == 1 for call in request.call_args_list))
 
     def test_inactive_publisher_blocks_releasing_without_writing(self):
         with mock.patch("release_train.api", side_effect=[

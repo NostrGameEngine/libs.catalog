@@ -25,6 +25,11 @@ including the implementation JAR and marker POM of each declared Gradle plugin.
 An unchanged repository retains the version of its last published and available tag.
 The dry run flags a missing or disabled workflow, a mismatched release branch
 or tag, a missing artifact, or a target version which cannot be safely used.
+It reads each participating repository's catalog at the planned commit and
+checks its stable pins against the releases projected to precede it. Missing
+pins and attempts to downgrade a local dependency block the train before dispatch.
+Repositories whose dependency releases are blocked are marked as waiting rather
+than checked against the obsolete catalog pins.
 If an unchanged dependency's catalog pin is stale, reconcile it with the
 verified, already published release before executing the train. A skipped
 repository never publishes merely to refresh its catalog entry.
