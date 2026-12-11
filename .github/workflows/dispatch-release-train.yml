@@ -29,7 +29,26 @@ permissions:
   contents: read
 
 jobs:
+  authorize:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require the dedicated scheduler identity
+        env:
+          RELEASE_TRAIN_REF: ${{ github.ref }}
+          RELEASE_TRAIN_ACTOR: ${{ github.actor }}
+          RELEASE_TRAIN_TRIGGERING_ACTOR: ${{ github.triggering_actor }}
+          RELEASE_TRAIN_SCHEDULER_ACTOR: ${{ vars.RELEASE_TRAIN_SCHEDULER_ACTOR }}
+        run: |
+          if [[ "$RELEASE_TRAIN_REF" != refs/heads/main || -z "$RELEASE_TRAIN_SCHEDULER_ACTOR" ||
+                "$RELEASE_TRAIN_ACTOR" != "$RELEASE_TRAIN_SCHEDULER_ACTOR" ||
+                "$RELEASE_TRAIN_TRIGGERING_ACTOR" != "$RELEASE_TRAIN_SCHEDULER_ACTOR" ]]; then
+            echo '::error::Release dispatch requires the configured scheduler identity on main.'
+            exit 1
+          fi
   dispatch:
+    needs: authorize
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     environment: release-train-dispatch
