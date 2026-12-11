@@ -22,6 +22,9 @@ platform classifiers as well as its main JAR and POM.
 An audited `historical_artifacts` entry applies only to checking an exact older
 baseline version. New releases always require the full `artifacts` list,
 including the implementation JAR and marker POM of each declared Gradle plugin.
+The engine list covers public runtime modules (including World 2D and web),
+not just the core. MokaVM includes its same-version compiler and runtime
+dependencies, and Chicory includes the parent POM required by consumer builds.
 An unchanged repository retains the version of its last published and available tag.
 The dry run flags a missing or disabled workflow, a mismatched release branch
 or tag, a missing artifact, or a target version which cannot be safely used.
