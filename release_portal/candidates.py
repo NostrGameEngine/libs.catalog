@@ -89,7 +89,8 @@ def execute_candidate(config, path, state, timeout, *, promote=False, progress):
                 "candidate_sha": record.get("candidate_sha", ""),
             }})
         progress(repo, "preparing" if not promote else "publishing")
-        wait_run(CATALOG, RELAY, f"Candidate {request}", "main", deadline)
+        wait_run(CATALOG, RELAY, f"Candidate {request}", "main", deadline,
+                 lambda run_id: progress(repo, "checking", run_id))
         if not promote:
             run = wait_run(repo, REPO_WORKFLOW, f"Candidate {request}", candidate_tag, deadline,
                            lambda run_id: progress(repo, "staging", run_id))

@@ -205,7 +205,8 @@ def missing_staging_artifacts(coordinates, version):
     for path in sorted({path for coordinate in coordinates for path in artifact_paths(coordinate, version)}):
         url = f"{NGE_STAGING}/{path}"
         try:
-            with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=15) as result:
+            request = urllib.request.Request(url, method="HEAD", headers={"User-Agent": "NGE-Release-Train/1.0"})
+            with urllib.request.urlopen(request, timeout=15) as result:
                 if result.geturl() != url or not 200 <= result.status < 300:
                     raise TrainError(f"Unexpected Maven staging response while checking {path}")
         except urllib.error.HTTPError as error:
