@@ -10,7 +10,7 @@ import sys
 from release_train import (
     CATALOG, ORG, VERSION, TrainError, align_catalog_pins, api, branch_sha, catalog_pin_bindings,
     catalog_version_owners, central_has_any, encode, git_tag_sha, load_manifest, local_catalog_path,
-    missing_staging_artifacts, native_version_preflight, read_catalog, repo_path, version_core,
+    missing_staging_artifacts, native_version_preflight, published_source_sha, read_catalog, repo_path, version_core,
 )
 
 
@@ -94,7 +94,7 @@ def guard_mutation(request):
     latest = api(repo_path(repo, "releases/latest"), optional=True)
     if latest:
         previous = latest["tag_name"].removeprefix("v")
-        previous_sha = git_tag_sha(repo, latest["tag_name"])
+        previous_sha = published_source_sha(repo, definition, latest)
         compare = api(repo_path(repo, f"compare/{previous_sha}...{source}?per_page=1"))
         if compare["status"] != "ahead" or version_core(request["version"]) <= version_core(previous):
             raise TrainError("The candidate must advance the last GitHub release")

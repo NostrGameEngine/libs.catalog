@@ -121,6 +121,7 @@ branch = "main"
 catalog_keys = ["chicory"]
 artifacts = ["org.ngengine.chicory:chicory:pom", "org.ngengine.chicory:runtime", "org.ngengine.chicory:wasm"]
 baseline_tag = "1.7.5-nge2"
+seed_version = "1.7.5-nge3"
 
 [repositories.image-webp-decoder]
 publisher = "github-release"
@@ -139,6 +140,7 @@ catalog_keys = ["basisUniversal"]
 artifacts = ["org.ngengine.basis:jbasis-universal-decoder", "org.ngengine.basis:basis-gradle-plugin",
     "org.ngengine.basis.texture-encoder:org.ngengine.basis.texture-encoder.gradle.plugin:pom"]
 baseline_tag = "0.1"
+seed_version = "0.2"
 
 [repositories.libdatachannel-java]
 publisher = "github-release"

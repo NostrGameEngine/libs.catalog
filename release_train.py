@@ -151,7 +151,7 @@ def order_repositories(repositories, root):
     return ordered
 
 
-def artifact_paths(coordinate, version):
+def maven_artifact_paths(coordinate, version):
     parts = coordinate.split(":")
     if len(parts) not in (2, 3, 4) or any(not IDENTIFIER.fullmatch(x) or x in (".", "..") for x in parts):
         raise TrainError(f"Invalid Maven coordinate: {coordinate}")
@@ -159,7 +159,11 @@ def artifact_paths(coordinate, version):
     extension = parts[2] if len(parts) >= 3 else "jar"
     classifier = f"-{parts[3]}" if len(parts) == 4 else ""
     stem = f"{group.replace('.', '/')}/{artifact}/{version}/{artifact}-{version}"
-    return {f"{stem}.pom", f"{stem}{classifier}.{extension}"}
+    return f"{stem}.pom", f"{stem}{classifier}.{extension}"
+
+
+def artifact_paths(coordinate, version):
+    return set(maven_artifact_paths(coordinate, version))
 
 
 def central_has(coordinates, version):
@@ -231,6 +235,27 @@ def git_tag_sha(repo, tag):
     return target["sha"]
 
 
+def published_source_sha(repo, definition, release):
+    """Use the source parent of a train release's isolated catalog-only commit."""
+    tag = release["tag_name"]
+    sha = git_tag_sha(repo, tag)
+    if not catalog_pin_bindings(definition) or not re.fullmatch(
+            rf"Release train [a-f0-9]{{12}}-{re.escape(repo)}; catalog [a-f0-9]{{40}}\.",
+            (release.get("body") or "").strip()):
+        return sha
+    version = tag.removeprefix("v")
+    commit = api(repo_path(repo, f"git/commits/{sha}"))
+    parents = commit.get("parents", [])
+    if commit.get("message") != f"Align staging catalog for {version}" or len(parents) != 1:
+        return sha
+    parent = parents[0]["sha"]
+    comparison = api(repo_path(repo, f"compare/{parent}...{sha}?per_page=1"))
+    if (comparison.get("status") != "ahead" or comparison.get("ahead_by") != 1
+            or [entry["filename"] for entry in comparison.get("files", [])] != [local_catalog_path(definition)]):
+        raise TrainError(f"{repo}: the previous candidate commit is not a catalog-only change")
+    return parent
+
+
 def publisher_runs(repo, workflow, tag, sha):
     runs = api(repo_path(repo, f"actions/workflows/{encode(workflow)}/runs"
                               f"?event=release&head_sha={sha}&per_page=100"))["workflow_runs"]
@@ -244,29 +269,47 @@ def read_catalog(ref):
     return tomllib.loads(base64.b64decode(data["content"]).decode("utf-8"))["versions"]
 
 
-def native_version_blocker(header, version):
+def native_header_version(header):
     native_version = re.search(r'^\s*#define\s+RTC_VERSION\s+"(\d+\.\d+\.\d+)"', header, re.MULTILINE)
-    if not native_version:
+    return native_version[1] if native_version else None
+
+
+def native_version_blocker(header, version):
+    base = native_header_version(header)
+    if not base:
         return "Unable to read the bundled libdatachannel version"
-    base = native_version[1]
     if not re.fullmatch(re.escape(base) + r"(?:\.\d+|\.nge\d+)?", version):
         return f"Release must match bundled libdatachannel {base}; supply a repository-specific --version"
     return None
 
 
-def native_version_preflight(repo, definition, sha, version):
-    if not definition.get("native_version_header"):
-        return None
+def read_native_version_header(repo, definition, sha):
     if repo != "libdatachannel-java" or definition["native_version_header"] != "jni/libdatachannel/include/rtc/version.h":
-        return "No read-only preflight for the configured native version header"
+        raise TrainError("No read-only preflight for the configured native version header")
     submodule = api(repo_path(repo, f"contents/jni/libdatachannel?ref={encode(sha)}"), optional=True)
     if (not submodule or submodule.get("submodule_git_url") != RTC_SUBMODULE_URL or
             not re.fullmatch(r"[a-f0-9]{40}", submodule.get("sha", ""))):
-        return "Unable to resolve the trusted libdatachannel submodule"
+        raise TrainError("Unable to resolve the trusted libdatachannel submodule")
     header = api(RTC_PUBLIC_HEADER + submodule["sha"], optional=True)
     if not header or header.get("encoding") != "base64":
-        return "Unable to read the pinned libdatachannel version header"
-    return native_version_blocker(base64.b64decode(header["content"]).decode("utf-8"), version)
+        raise TrainError("Unable to read the pinned libdatachannel version header")
+    return base64.b64decode(header["content"]).decode("utf-8")
+
+
+def native_version_preflight(repo, definition, sha, version):
+    if not definition.get("native_version_header"):
+        return None
+    try:
+        return native_version_blocker(read_native_version_header(repo, definition, sha), version)
+    except TrainError as error:
+        return str(error)
+
+
+def next_native_version(base, previous):
+    existing = re.fullmatch(re.escape(base) + r"\.(nge)?(\d+)", previous)
+    if existing:
+        return f"{base}.{existing[1] or ''}{int(existing[2]) + 1}"
+    return base + (".nge1" if ".nge" in previous else ".1")
 
 
 def version_core(value):
@@ -487,7 +530,7 @@ def build_plan(cfg, batch, overrides, *, inspect=None, engine_branch=None, candi
         if not VERSION.fullmatch(previous) or not central_has(baseline_artifacts(item, previous), previous):
             row["reason"] = f"Last tag {tag} does not have all required Central artifacts"
             continue
-        baseline = git_tag_sha(repo, tag)
+        baseline = published_source_sha(repo, item, release) if candidate and release else git_tag_sha(repo, tag)
         row["baseline"] = baseline
         if baseline == row["head"]:
             row.update(proposed=previous, decision="skip", reason="No new commits since the published tag")
@@ -503,6 +546,10 @@ def build_plan(cfg, batch, overrides, *, inspect=None, engine_branch=None, candi
             continue
         try:
             proposed = overrides.get(repo) or batch or next_release_version(previous, files)
+            if candidate and repo not in overrides and not batch and item.get("native_version_header"):
+                base = native_header_version(read_native_version_header(repo, item, row["head"]))
+                if base:
+                    proposed = next_native_version(base, previous)
         except (TrainError, ValueError):
             row["reason"] = f"Cannot increment {previous}; supply a version override"
             continue

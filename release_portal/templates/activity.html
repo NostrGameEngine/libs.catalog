@@ -32,6 +32,9 @@
       <p>{{ 'Dry run' if job.dry_run else 'Release' }} <strong>{{ job.version }}</strong> · {{ job.message }}</p>
       <progress aria-label="Repositories processed" value="{{ completed }}" max="{{ job.steps|length or 1 }}"></progress>
       <p class="muted">{{ completed }} of {{ job.steps|length }} repositories processed</p>
+      {% if job.blockers %}
+        <ul class="muted">{% for blocker in job.blockers %}<li>{{ blocker }}</li>{% endfor %}</ul>
+      {% endif %}
       <ol class="steps">
         {% for step in job.steps %}
           <li><div><a href="https://github.com/NostrGameEngine/{{ step.repo }}">{{ step.repo }}</a>
@@ -39,9 +42,8 @@
             {% if step.reason %}<small class="muted">{{ step.reason }}</small>{% endif %}
             {% if step.phase == 'staged' and step.artifacts %}
               <details><summary>Staging artifacts</summary><ul>
-              {% for coordinate in step.artifacts %}
-                {% set parts = coordinate.split(':') %}
-                <li><a href="https://maven.ngengine.org/staging/{{ parts[0]|replace('.', '/') }}/{{ parts[1] }}/{{ step.version }}/"><code>{{ coordinate }} · {{ step.version }}</code></a></li>
+              {% for artifact in step.artifacts %}
+                <li><a href="https://maven.ngengine.org/staging/{{ artifact.path }}"><code>{{ artifact.coordinate }} · {{ step.version }}</code></a></li>
               {% endfor %}
               </ul></details>
             {% endif %}</div>

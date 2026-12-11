@@ -9,7 +9,7 @@ import socketserver
 import threading
 import uuid
 
-from release_train import (DEFAULT_RELEASE_TIMEOUT, TrainError, api, build_plan, locked_state,
+from release_train import (DEFAULT_RELEASE_TIMEOUT, TrainError, api, build_plan, locked_state, maven_artifact_paths,
                            order_repositories, plan_is_blocked, repo_path, save_state, show_plan)
 
 from .candidates import execute_candidate
@@ -128,8 +128,11 @@ class Scheduler:
                 if row["repo"] != item["repo"]:
                     raise ValueError("The stored train does not match the current repository order")
                 phase = "planned" if item["decision"] == "release" else item["decision"]
-                row.update(phase=phase, version=item["proposed"] if stable_version(item["proposed"]) else None,
-                           previous=item["previous"], reason=item["reason"], artifacts=item.get("artifacts", []),
+                version = item["proposed"] if stable_version(item["proposed"]) else None
+                artifacts = [dict(coordinate=coordinate, path=maven_artifact_paths(coordinate, version)[-1])
+                             for coordinate in item.get("artifacts", [])] if version else []
+                row.update(phase=phase, version=version,
+                           previous=item["previous"], reason=item["reason"], artifacts=artifacts,
                            run_id=row["run_id"] if phase == "done" else None)
             self.job.update(plan=plan, blockers=plan.get("blockers", []))
             self.persist()

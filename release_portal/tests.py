@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
-from release_train import TrainError, next_release_version, save_state
+from release_train import TrainError, next_native_version, next_release_version, published_source_sha, save_state
 
 from . import candidates, common, web, worker
 
@@ -264,6 +264,17 @@ class CandidateTests(unittest.TestCase):
         removed = [{"status": "removed", "filename": "src/main/java/OldApi.java"}]
         self.assertEqual("0.3.0", next_release_version("0.2.1", removed))
         self.assertEqual("0.3", next_release_version("0.2", []))
+        self.assertRegex(next_release_version("2026-05-09", []), r"^\d{4}-\d{2}-\d{2}$")
+        self.assertEqual("0.24.6.nge1", next_native_version("0.24.6", "0.24.1.nge9"))
+
+    def test_published_candidate_baseline_uses_the_verified_source_parent(self):
+        tagged, parent = "a" * 40, "b" * 40
+        release = {"tag_name": "v1.0.0", "body": "Release train 0123abcdef45-library; catalog " + "c" * 40 + "."}
+        commit = {"message": "Align staging catalog for 1.0.0", "parents": [{"sha": parent}]}
+        comparison = {"status": "ahead", "ahead_by": 1, "files": [{"filename": "gradle/libs.versions.toml"}]}
+        with mock.patch("release_train.git_tag_sha", return_value=tagged), \
+                mock.patch("release_train.api", side_effect=[commit, comparison]):
+            self.assertEqual(parent, published_source_sha("library", {"pin_keys": ["dependency"]}, release))
 
     def test_unverified_or_moved_candidate_cannot_be_promoted(self):
         row = dict(repo="box2d4j", branch="master", head="b" * 40, decision="release", proposed="3.1.2",
