@@ -9,11 +9,15 @@ from release_train_workflow import update_versions, validated_request
 
 class ReleasePlanTest(unittest.TestCase):
     def test_dependencies_release_before_consumers_and_are_not_duplicated(self):
-        manifest = {"engine": {"depends_on": ["A", "B"]}, "A": {"depends_on": ["B"]}, "B": {}}
+        manifest = {"engine": {"pin_keys": ["alpha", "beta"]},
+                    "A": {"catalog_keys": ["alpha"], "depends_on": ["B"]},
+                    "B": {"catalog_keys": ["beta"]}}
         self.assertEqual(["B", "A", "engine"], order_repositories(manifest, "engine"))
 
     def test_malformed_graph_fails_closed(self):
-        for manifest in ({"A": {"depends_on": ["B"]}}, {"A": {"depends_on": ["A"]}}):
+        for manifest in ({"A": {"depends_on": ["B"]}}, {"A": {"depends_on": ["A"]}},
+                         {"A": {"pin_keys": ["unowned"]}},
+                         {"A": {"catalog_keys": ["shared"]}, "B": {"catalog_keys": ["shared"]}}):
             with self.assertRaises(TrainError):
                 order_repositories(manifest, "A")
 

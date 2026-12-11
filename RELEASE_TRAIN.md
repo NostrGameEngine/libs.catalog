@@ -10,7 +10,9 @@ python3 release_train.py 0.3.0 --dry-run --version box2d4j=3.1.2
 
 The manifest records audited internal dependencies of NG Engine Next 2, the
 release branch of each repository, and the Maven coordinates to verify. Review
-the graph whenever a repository adds or removes internal dependencies. External
+the graph whenever a repository adds or removes internal dependencies. The
+scheduler derives edges from each consumed pin and its publishing repository;
+`depends_on` adds dependencies not represented by a shared catalog pin. External
 projects are not writable targets. Version families such as ANGLE and Box2D have
 their own numbering; give them explicit overrides rather than risking a downgrade.
 An unchanged repository retains the version of its last published and available tag.
@@ -35,8 +37,11 @@ repository never publishes merely to refresh its catalog entry.
   `RELEASE_DISPATCH_APP_PRIVATE_KEY` as an environment secret. No private key goes
   on the scheduler.
 * The target's `release-train-publish` environment uses its repository-scoped
-  publisher App secret. Its token can create the narrow dependency-pin PR and
-  publish the checked tag. The known repository publisher still does the build,
+  publisher App secret. Use credentials for an App installed only on that
+  repository, not a shared organization-wide signing key. Grant Contents and
+  Pull requests write, Actions and Checks read. Its token can create the narrow
+  dependency-pin PR and publish the checked tag. Restrict the environment to the
+  configured release branch. The known repository publisher still does the build,
   signing and Maven deployment using its existing secrets. Do not give the app
   a branch-protection bypass. Required PR checks and reviews still apply.
 * The target's receipt job only sees the result of its known stable release
@@ -44,6 +49,10 @@ repository never publishes merely to refresh its catalog entry.
   edit source. The recorder verifies the tag, commit and Central files before
   updating only the mapped stable keys. The scheduler retries reconciliation
   after Maven replication if the first receipt was early.
+* The legacy all-repository Catalog refresh is still available manually. Its
+  automatic push trigger requires `NGE_PROPAGATE_CATALOG_ON_PUSH=true`; leave
+  that off during rollout so importing existing releases does not trigger a
+  cascade of unrelated builds or snapshot deployments.
 * Install wrapper files on the default branch and, if different, the configured
   release branch. The wrapper rejects other refs. Keep both the control workflows
   and their Python entry points under normal branch protection and review.

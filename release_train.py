@@ -84,6 +84,12 @@ def load_manifest(path):
 
 def order_repositories(repositories, root):
     ordered, active, done = [], set(), set()
+    version_owners = {}
+    for repo, definition in repositories.items():
+        for key in definition.get("catalog_keys", []):
+            if key in version_owners:
+                raise TrainError(f"Catalog key {key} has more than one release owner")
+            version_owners[key] = repo
 
     def visit(repo):
         if repo in active:
@@ -93,7 +99,13 @@ def order_repositories(repositories, root):
         if repo not in repositories:
             raise TrainError(f"Missing dependency repository {repo}")
         active.add(repo)
-        for dependency in sorted(repositories[repo].get("depends_on", [])):
+        definition = repositories[repo]
+        dependencies = set(definition.get("depends_on", []))
+        for key in definition.get("pin_keys", []):
+            if key not in version_owners:
+                raise TrainError(f"{repo}: catalog pin {key} has no release owner")
+            dependencies.add(version_owners[key])
+        for dependency in sorted(dependencies):
             visit(dependency)
         active.remove(repo)
         done.add(repo)
