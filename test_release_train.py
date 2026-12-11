@@ -13,7 +13,7 @@ from urllib.error import HTTPError
 
 from release_train import (
     RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, align_catalog_pins, api, artifact_paths, baseline_artifacts,
-    build_plan, catalog_pin_bindings, central_has, central_has_any,
+    build_plan, catalog_coverage_issues, catalog_pin_bindings, central_has, central_has_any,
     execute, load_manifest, locked_state, native_version_preflight, order_repositories,
     save_state, show_plan, update_versions, version_core, workflow_blocker,
 )
@@ -156,6 +156,61 @@ class ReleasePlanTest(unittest.TestCase):
                          {"A": {"catalog_keys": ["shared"]}, "B": {"catalog_keys": ["shared"]}}):
             with self.assertRaises(TrainError):
                 order_repositories(manifest, "A")
+
+    def test_catalog_coverage_checks_version_owners_and_artifacts(self):
+        repositories = {
+            "engine": {"artifacts": ["org.ngengine:core"], "catalog_keys": ["engine"],
+                       "pin_aliases": {"myLibrary": "library"}, "depends_on": ["compiler"]},
+            "library": {"artifacts": ["org.ngengine:library:aar"], "catalog_keys": ["library"]},
+            "compiler": {"artifacts": ["org.ngengine.compiler:org.ngengine.compiler.gradle.plugin:pom"],
+                         "catalog_keys": ["compiler"]},
+            "isolated": {"artifacts": ["org.ngengine:isolated"], "catalog_keys": ["isolated"]},
+        }
+        graph = set(order_repositories(repositories, "engine"))
+        catalog = '''
+[libraries]
+own = { module = "org.ngengine:core", version.ref = "engine" }
+supported = { module = "org.ngengine:library", version.ref = "myLibrarySnapshot" }
+external = "org.jmonkeyengine:native-directories:0.1.1"
+
+[plugins]
+compiler = { id = "org.ngengine.compiler", version.ref = "compiler" }
+'''
+        self.assertEqual([], catalog_coverage_issues(catalog, "engine", repositories, graph))
+        broken = catalog.replace('[plugins]', '''
+hardcoded = "org.ngengine:hardcoded:0.1.0"
+unconnected = { module = "org.ngengine:isolated", version.ref = "isolated" }
+unchecked = { group = "org.ngengine", name = "new-library-part", version.ref = "library" }
+
+[plugins]
+new-plugin = { id = "org.ngengine.new", version.ref = "unknown" }
+''')
+        self.assertEqual([
+            "libraries.hardcoded: org.ngengine:hardcoded has no audited version owner",
+            "libraries.unchecked: org.ngengine:new-library-part is missing from library's publication checks",
+            "libraries.unconnected: isolated is outside the release graph",
+            "plugins.new-plugin: org.ngengine.new:org.ngengine.new.gradle.plugin has no audited version owner",
+        ], catalog_coverage_issues(broken, "engine", repositories, graph))
+
+    def test_dry_run_blocks_a_new_internal_alias_even_when_engine_is_unchanged(self):
+        cfg = {"root": "ngengine", "repositories": {"ngengine": {
+            "audit_catalog": True, "branch": "next2", "artifacts": ["org.ngengine:nge-core"],
+            "catalog_keys": ["ngengine"],
+        }}}
+        fixture = '[libraries]\nnewLib = { module = "org.ngengine:new-lib", version.ref = "unmapped" }\n'
+        document = {"type": "file", "encoding": "base64", "content": base64.b64encode(fixture.encode()).decode()}
+        with mock.patch("release_train.branch_sha", return_value="a" * 40), \
+                mock.patch("release_train.git_tag_sha", return_value="a" * 40), \
+                mock.patch("release_train.central_has", return_value=True), \
+                mock.patch("release_train.read_catalog", return_value={"ngengine": "0.2.0"}), \
+                mock.patch("release_train.api", side_effect=[{"tag_name": "0.2.0"}, document]) as api:
+            plan = build_plan(cfg, "0.3.0", {})
+            self.assertTrue(all(len(call.args) == 1 for call in api.call_args_list))
+            self.assertIn("newLib", plan["blockers"][0])
+            api.reset_mock()
+            with self.assertRaisesRegex(TrainError, "nothing was dispatched"):
+                execute(None, {"plan": plan}, 5)
+            api.assert_not_called()
 
     def test_marketplace_marker_only_requires_its_pom(self):
         self.assertEqual({"test/org/example/0.1.0/example-0.1.0.pom"},

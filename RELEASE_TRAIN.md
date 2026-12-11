@@ -13,8 +13,13 @@ release branch of each repository, and the Maven coordinates to verify. Review
 the graph whenever a repository adds or removes internal dependencies. The
 scheduler derives edges from each consumed pin and its publishing repository;
 `depends_on` adds dependencies not represented by a shared catalog pin. External
-projects are not writable targets. Version families such as ANGLE and Box2D have
-their own numbering; give them explicit overrides rather than risking a downgrade.
+projects are not writable targets. The dry run also reads the exact Next 2
+catalog and stops on an internal Maven or Gradle plugin alias whose publisher
+is missing from the release graph or whose artifact is not checked. Add new
+publishers to the audited manifest rather than letting catalog aliases silently
+expand the set of writable repositories. Version families such as ANGLE and
+Box2D have their own numbering; give them explicit overrides rather than
+risking a downgrade.
 Required Maven assets may be listed as `group:artifact`,
 `group:artifact:extension`, or `group:artifact:extension:classifier`.
 The train waits for every declared asset; for example, ANGLE needs all six
