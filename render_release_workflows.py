@@ -37,9 +37,6 @@ jobs:
       version: ${{ inputs.version }}
       source_sha: ${{ inputs.source_sha }}
       catalog_sha: ${{ inputs.catalog_sha }}
-    secrets:
-      RELEASE_REPOSITORY_APP_CLIENT_ID: ${{ secrets.RELEASE_REPOSITORY_APP_CLIENT_ID }}
-      RELEASE_REPOSITORY_APP_PRIVATE_KEY: ${{ secrets.RELEASE_REPOSITORY_APP_PRIVATE_KEY }}
 """
 
 CALLBACK = """name: Release train receipt

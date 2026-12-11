@@ -51,7 +51,7 @@ repository never publishes merely to refresh its catalog entry.
   configuration, other actors, and reruns initiated by anyone else before
   opening the protected environment. It then validates the repository allowlist,
   branch and immutable SHA before dispatching just `release-train.yml`.
-  It does not publish or edit code.
+  The server identity never publishes or edits code directly.
   GitHub does not offer a permission for one dispatch endpoint or one workflow;
   this scope also permits other Actions operations on `libs.catalog`. Keep its
   other workflows unprivileged or separately gated and grant no Contents write.
@@ -60,14 +60,20 @@ repository never publishes merely to refresh its catalog entry.
   **Contents: read**. Configure `RELEASE_DISPATCH_APP_CLIENT_ID` as a variable and
   `RELEASE_DISPATCH_APP_PRIVATE_KEY` as an environment secret. No private key goes
   on the scheduler.
-* The target's `release-train-publish` environment uses its repository-scoped
-  publisher App secret. Use credentials for an App installed only on that
-  repository, not a shared organization-wide signing key. Grant Contents and
-  Pull requests write, Actions and Checks read. Its token can create the narrow
-  dependency-pin PR and publish the checked tag. Restrict the environment to the
-  configured release branch. The known repository publisher still does the build,
-  signing and Maven deployment using its existing secrets. Do not give the app
-  a branch-protection bypass. Required PR checks and reviews still apply.
+* The central `release-train-publisher` environment in `libs.catalog` is restricted
+  to `main`. Set `RELEASE_PUBLISHER_APP_CLIENT_ID` as an environment variable and
+  `RELEASE_PUBLISHER_APP_PRIVATE_KEY` as an environment secret. Install this
+  dedicated App only on the repositories in the manifest. Grant Contents and Pull
+  requests write, and Actions and Checks read. Do not copy its key into target
+  repositories or onto the server: the key can mint access for any repository
+  the App is installed on. The workflow verifies the target's read-only validation
+  run before minting a token limited to that one repository. It prepares only the
+  approved catalog update and uses a fresh token after the PR checks pass to merge
+  it and create the verified tag and GitHub release. Do not give the App a branch
+  protection bypass. Required checks and reviews still apply. The actual build,
+  signing and Maven publication run in the target repository's existing publisher.
+  Run `release-train-credential-check.yml` on `main` to verify repository scoping
+  for all targets in one read-only run; it creates no tags, PRs or releases.
 * The target's receipt job only sees the result of its known stable release
   workflow. `RELEASE_CATALOG_REPORT_TOKEN` must use a separate identity from
   the scheduler, with Actions write on this repository and no Contents write.
@@ -112,6 +118,10 @@ inspect the existing tag, publication and run first. The next repository only
 starts after both the exact Maven artifacts and the updated catalog pins exist.
 The publisher must succeed for that exact tag and commit; a successful run for
 a different release at the same commit is not enough.
+Only the persistent server waits for Central replication and the catalog receipt.
+The catalog workflow does not wait for either. The default server timeout is 48
+hours per repository (`--timeout` overrides it in seconds); use the same state file
+to resume without dispatching again if replication takes longer.
 
 Do not use the real mode to validate this repository. Use the dry run and the
 unit tests instead:

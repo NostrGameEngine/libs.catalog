@@ -88,3 +88,74 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           CATALOG_SHA: ${{ inputs.catalog_sha }}
         run: python3 release_train_workflow.py dispatch
+
+  publish:
+    needs: dispatch
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    environment: release-train-publisher
+    concurrency:
+      group: release-train-publisher
+      cancel-in-progress: false
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    env:
+      RELEASE_REPOSITORY: ${{ inputs.repository }}
+      RELEASE_TRAIN_ID: ${{ inputs.train_id }}
+      RELEASE_VERSION: ${{ inputs.version }}
+      SOURCE_SHA: ${{ inputs.source_sha }}
+      CATALOG_SHA: ${{ inputs.catalog_sha }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Verify the exact repository validation run
+        id: validation
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 release_train_workflow.py prepare-publisher
+      - name: Mint a token scoped to preparing the target catalog PR
+        id: stage-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_PUBLISHER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PUBLISHER_APP_PRIVATE_KEY }}
+          owner: NostrGameEngine
+          repositories: ${{ steps.validation.outputs.repository }}
+          permission-contents: write
+          permission-pull-requests: write
+      - name: Prepare the catalog PR if required
+        id: stage
+        env:
+          GH_TOKEN: ${{ steps.stage-token.outputs.token }}
+        run: python3 release_train_workflow.py stage-publisher
+      - name: Wait for target checks using read-only credentials
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CATALOG_PR_NUMBER: ${{ steps.stage.outputs.pr_number }}
+          CATALOG_PR_HEAD: ${{ steps.stage.outputs.pr_head }}
+        run: python3 release_train_workflow.py wait-catalog-pr
+      - name: Mint a fresh token for the verified target repository
+        id: publish-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ vars.RELEASE_PUBLISHER_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_PUBLISHER_APP_PRIVATE_KEY }}
+          owner: NostrGameEngine
+          repositories: ${{ steps.validation.outputs.repository }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-actions: read
+          permission-checks: read
+      - name: Merge the checked pin update and start the existing publisher
+        env:
+          GH_TOKEN: ${{ steps.publish-token.outputs.token }}
+          CATALOG_PR_NUMBER: ${{ steps.stage.outputs.pr_number }}
+          CATALOG_PR_HEAD: ${{ steps.stage.outputs.pr_head }}
+        run: python3 release_train_workflow.py finish-publisher
