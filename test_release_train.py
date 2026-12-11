@@ -34,14 +34,32 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertEqual({"test/org/example/0.1.0/example-0.1.0.pom"},
                          artifact_paths("test.org:example:pom", "0.1.0"))
 
-    def test_engine_legacy_baseline_does_not_exempt_plugins_from_new_releases(self):
+    def test_engine_legacy_baseline_does_not_exempt_runtime_modules_or_plugins(self):
         engine = load_manifest(Path(__file__).with_name("release-train.toml"))["repositories"]["ngengine"]
         self.assertEqual(["org.ngengine:jme3-core", "org.ngengine:nge-core"], baseline_artifacts(engine, "0.2.0"))
         future = baseline_artifacts(engine, "0.3.0")
         self.assertEqual(engine["artifacts"], future)
-        self.assertIn("org.ngengine:jme3-basis-plugin", future)
-        self.assertIn("org.ngengine:jme3-nativeimage-plugin", future)
+        for module in ("jme3-lwjgl3", "jme3-basis-plugin", "jme3-nativeimage-plugin",
+                       "nge-android", "nge-gui", "nge-nav", "nge-web", "nge-world2d"):
+            self.assertIn(f"org.ngengine:{module}", future)
         self.assertEqual(2, sum(x.endswith(".gradle.plugin:pom") for x in future))
+
+        available = mock.MagicMock()
+        available.__enter__.return_value.status = 200
+
+        def find(request, **_):
+            if request.full_url.endswith("/nge-world2d-0.3.0.jar"):
+                raise HTTPError(request.full_url, 404, "Missing runtime module", {}, None)
+            return available
+
+        with mock.patch("release_train.urllib.request.urlopen", side_effect=find):
+            self.assertFalse(central_has(future, "0.3.0"))
+
+    def test_transitive_compiler_and_parent_artifacts_are_required(self):
+        repositories = load_manifest(Path(__file__).with_name("release-train.toml"))["repositories"]
+        for module in ("jso-apis", "jso-impl", "metaprogramming-impl", "relocated-libs-asm", "tooling"):
+            self.assertIn(f"org.ngengine:mokavm-{module}", repositories["mokavm"]["artifacts"])
+        self.assertIn("org.ngengine.chicory:chicory:pom", repositories["chicory"]["artifacts"])
 
     def test_angle_checks_every_native_classifier_and_deduplicates_the_pom(self):
         coords = load_manifest(Path(__file__).with_name("release-train.toml"))["repositories"]["angle-builder"]["artifacts"]
