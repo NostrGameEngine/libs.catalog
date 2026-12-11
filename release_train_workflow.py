@@ -11,7 +11,7 @@ import time
 import tomllib
 
 from release_train import (
-    CATALOG, ORG, TrainError, VERSION, api, branch_sha, central_has, central_has_any, encode, git_tag_sha, load_manifest,
+    CATALOG, ORG, RELEASE_CONTROL_FILES, TrainError, VERSION, api, branch_sha, central_has, central_has_any, encode, git_tag_sha, load_manifest,
     read_catalog, repo_path, version_core, wait_for,
 )
 
@@ -76,6 +76,14 @@ def record_publication(repo, definition, payload):
     release = api(repo_path(repo, f"releases/tags/{encode(version)}"))
     if release["draft"] or release["prerelease"] or git_tag_sha(repo, version) != payload["source_sha"]:
         raise TrainError(f"{repo}: release tag is not a stable publication for the reported SHA")
+    marker = f"Release train {payload['train_id']}; catalog {payload['catalog_sha']}."
+    if (release.get("body") or "").strip() != marker:
+        raise TrainError(f"{repo}: the published release does not match the reported train")
+    published_runs = api(repo_path(repo, f"actions/workflows/{encode(definition['publisher_workflow'])}/runs"
+                                        f"?event=release&head_sha={payload['source_sha']}&per_page=100"))
+    if not any(run["status"] == "completed" and run["conclusion"] == "success"
+               for run in published_runs["workflow_runs"]):
+        raise TrainError(f"{repo}: the publisher has not succeeded for the reported release")
     if not central_has(definition["artifacts"], version):
         raise TrainError(f"{repo}: published artifacts are not available in Maven Central yet")
     read_catalog(payload["catalog_sha"])
@@ -125,9 +133,14 @@ def leaf_context():
     baseline = previous["tag_name"] if previous else definition.get("baseline_tag")
     if not baseline:
         raise TrainError("A published baseline tag is required before automatic releases")
+    if not central_has(definition["artifacts"], baseline.removeprefix("v")):
+        raise TrainError("The published baseline is not available in Maven Central")
     comparison = api(repo_path(repo, f"compare/{git_tag_sha(repo, baseline)}...{payload['source_sha']}?per_page=1"))
     if comparison["status"] != "ahead" or version_core(version) <= version_core(baseline.removeprefix("v")):
         raise TrainError("No new commits since publication or target version does not increase")
+    files = comparison.get("files", [])
+    if 0 < len(files) < 300 and all(file["filename"] in RELEASE_CONTROL_FILES for file in files):
+        raise TrainError("Only the release-train wrappers changed since publication")
     if api(repo_path(repo, f"git/ref/tags/{encode(version)}"), optional=True) or central_has_any(definition["artifacts"], version):
         raise TrainError("Version already exists")
     return repo, definition, payload, source
@@ -202,7 +215,8 @@ def publish_leaf():
         if base64.b64decode(merged_file["content"]) != expected:
             raise TrainError("Merged catalog does not match the reviewed preparation")
         commit = api(repo_path(repo, f"compare/{payload['source_sha']}...{sha}?per_page=100"))
-        if commit["status"] != "ahead" or commit["ahead_by"] != 1 or +                [file["filename"] for file in commit.get("files", [])] != changed:
+        if (commit["status"] != "ahead" or commit["ahead_by"] != 1
+                or [file["filename"] for file in commit.get("files", [])] != changed):
             raise TrainError("The merged release SHA includes changes besides the catalog update")
     if branch_sha(repo, branch) != sha:
         raise TrainError("Release branch moved before tagging")
@@ -220,7 +234,8 @@ def notify_catalog():
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as stream:
         import json
         run = json.load(stream)["workflow_run"]
-    if run["event"] != "release" or run["conclusion"] != "success" or +            run["path"].partition("@")[0] != f".github/workflows/{definition['publisher_workflow']}":
+    if (run["event"] != "release" or run["conclusion"] != "success"
+            or run["path"].partition("@")[0] != f".github/workflows/{definition['publisher_workflow']}"):
         return
     tag = run.get("head_branch")
     if not tag or not VERSION.fullmatch(tag):
@@ -229,7 +244,7 @@ def notify_catalog():
     if not release or release["draft"] or release["prerelease"] or git_tag_sha(repo, tag) != run["head_sha"]:
         return
     marker = re.fullmatch(r"Release train ([a-f0-9]{12}-[A-Za-z0-9_.-]+); catalog ([a-f0-9]{40})\.",
-                          release.get("body", "").strip())
+                          (release.get("body") or "").strip())
     if not marker or not marker[1].endswith(f"-{repo}"):
         return
     api(repo_path(CATALOG, "actions/workflows/record-release-train.yml/dispatches"), {

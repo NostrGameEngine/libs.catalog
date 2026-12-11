@@ -4,8 +4,10 @@ on:
   pull_request:
     paths:
       - 'release_train*.py'
+      - 'render_release_workflows.py'
       - 'test_release_train.py'
       - 'release-train.toml'
+      - 'RELEASE_TRAIN.md'
       - '.github/workflows/*release-train*.yml'
   workflow_dispatch:
     inputs:

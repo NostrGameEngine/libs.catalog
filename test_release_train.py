@@ -28,6 +28,7 @@ class ReleasePlanTest(unittest.TestCase):
         with mock.patch("release_train.branch_sha", return_value="a" * 40), \
                 mock.patch("release_train.git_tag_sha", return_value="a" * 40), \
                 mock.patch("release_train.central_has", return_value=True), \
+                mock.patch("release_train.read_catalog", return_value={"ngengine": "0.2.0"}), \
                 mock.patch("release_train.api", return_value={"tag_name": "0.2.0"}) as api:
             plan = build_plan(cfg, "0.3.0", {})
         self.assertTrue(all(len(call.args) == 1 for call in api.call_args_list))
@@ -40,10 +41,11 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertIn("No new commits", output.getvalue())
 
     def test_execute_never_dispatches_a_plan_with_blockers(self):
-        state = {"plan": {"repositories": [{"decision": "blocked"}]}}
-        with mock.patch("release_train.api") as api, self.assertRaises(TrainError):
-            execute(None, state, 10)
-        api.assert_not_called()
+        for plan in ({"repositories": [{"decision": "blocked"}]},
+                     {"repositories": [{"decision": "skip"}], "blockers": ["stale pin"]}):
+            with mock.patch("release_train.api") as api, self.assertRaises(TrainError):
+                execute(None, {"plan": plan}, 10)
+            api.assert_not_called()
 
     def test_relay_does_not_accept_unregistered_repositories_or_shell_input(self):
         request = dict(RELEASE_REPOSITORY="nge-platforms", RELEASE_TRAIN_ID="0123abcdef45-nge-platforms",

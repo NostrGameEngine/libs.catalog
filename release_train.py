@@ -25,6 +25,10 @@ CATALOG = "libs.catalog"
 CENTRAL = "https://repo.maven.apache.org/maven2"
 VERSION = re.compile(r"[0-9][0-9A-Za-z]*(?:[.-][0-9A-Za-z]+)*\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_.-]+\Z")
+RELEASE_CONTROL_FILES = {
+    ".github/workflows/release-train.yml",
+    ".github/workflows/release-train-receipt.yml",
+}
 
 
 class TrainError(RuntimeError):
@@ -192,6 +196,10 @@ def build_plan(cfg, batch, overrides):
         if comparison["status"] != "ahead":
             row["reason"] = "The release branch does not descend from the published tag"
             continue
+        files = comparison.get("files", [])
+        if 0 < len(files) < 300 and all(file["filename"] in RELEASE_CONTROL_FILES for file in files):
+            row.update(proposed=previous, decision="skip", reason="Only release-train workflows changed")
+            continue
         proposed = overrides.get(repo, batch)
         row["proposed"] = proposed
         if version_core(proposed) <= version_core(previous):
@@ -210,7 +218,20 @@ def build_plan(cfg, batch, overrides):
             row["reason"] = "Release workflow is not installed"
             continue
         row.update(decision="release", reason=f"{row['ahead']} new commit(s)")
-    return dict(batch=batch, catalog=branch_sha(CATALOG, "main"), repositories=rows)
+    catalog = branch_sha(CATALOG, "main")
+    catalog_versions = read_catalog(catalog)
+    blockers = []
+    for row in rows:
+        if row["decision"] == "skip":
+            missing = [key for key in row["catalog_keys"] if catalog_versions.get(key) != row["previous"]]
+            if missing:
+                blockers.append(f"{row['repo']}: reconcile {', '.join(missing)} with the published {row['previous']}")
+                row["reason"] += f"; catalog out of date ({', '.join(missing)})"
+    return dict(batch=batch, catalog=catalog, repositories=rows, blockers=blockers)
+
+
+def plan_is_blocked(plan):
+    return bool(plan.get("blockers")) or any(row["decision"] == "blocked" for row in plan["repositories"])
 
 
 def show_plan(plan):
@@ -221,6 +242,10 @@ def show_plan(plan):
     for i, row in enumerate(plan["repositories"], 1):
         print("| " + " | ".join(cell(x) for x in (i, row["repo"], row["branch"], row["previous"],
                                                  row["proposed"], row["decision"], row["reason"])) + " |")
+    if plan.get("blockers"):
+        print("\nCatalog prerequisites:")
+        for blocker in plan["blockers"]:
+            print(f"- {blocker}")
 
 
 @contextlib.contextmanager
@@ -265,7 +290,7 @@ def wait_for(check, deadline, description):
 
 def execute(path, state, timeout):
     plan = state["plan"]
-    if any(row["decision"] == "blocked" for row in plan["repositories"]):
+    if plan_is_blocked(plan):
         raise TrainError("The plan contains blockers; nothing was dispatched")
     for row in plan["repositories"]:
         repo = row["repo"]
@@ -323,6 +348,8 @@ def execute(path, state, timeout):
             release = api(repo_path(repo, f"releases/tags/{encode(tag)}"), optional=True)
             if not release or release["draft"] or release["prerelease"]:
                 return False
+            if (release.get("body") or "").strip() != f"Release train {identity}; catalog {record['catalog_sha']}.":
+                raise TrainError(f"{repo}: {tag} belongs to a different publication")
             sha = git_tag_sha(repo, tag)
             runs = api(repo_path(repo, f"actions/workflows/{encode(row['publisher_workflow'])}/runs"
                                       f"?event=release&head_sha={sha}&per_page=100"))["workflow_runs"]
@@ -389,7 +416,7 @@ def main():
                 raise TrainError("This state file belongs to a different batch or version mapping")
         else:
             plan = build_plan(load_manifest(args.manifest), args.batch, overrides)
-            if any(row["decision"] == "blocked" for row in plan["repositories"]):
+            if plan_is_blocked(plan):
                 show_plan(plan)
                 raise TrainError("The plan contains blockers; nothing was dispatched")
             state = {"id": uuid.uuid4().hex[:12], "plan": plan, "catalog": plan["catalog"],

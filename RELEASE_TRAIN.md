@@ -16,6 +16,9 @@ their own numbering; give them explicit overrides rather than risking a downgrad
 An unchanged repository retains the version of its last published and available tag.
 The dry run flags a missing adapter, a mismatched release branch or tag, a
 missing artifact, or a target version which cannot be safely used.
+If an unchanged dependency's catalog pin is stale, reconcile it with the
+verified, already published release before executing the train. A skipped
+repository never publishes merely to refresh its catalog entry.
 
 ## Trust and deployment
 
@@ -23,6 +26,9 @@ missing artifact, or a target version which cannot be safely used.
   ability to read the public repository metadata and run status. The short relay
   validates the allowlist, branch and immutable SHA before dispatching just
   `release-train.yml`. It does not publish or edit code.
+  GitHub does not offer a permission for one dispatch endpoint or one workflow;
+  this scope also permits other Actions operations on `libs.catalog`. Keep its
+  other workflows unprivileged or separately gated and grant no Contents write.
 * `release-train-dispatch` in this repository uses a dedicated GitHub App
   installed on the selected repositories with **Actions: write** and
   **Contents: read**. Configure `RELEASE_DISPATCH_APP_CLIENT_ID` as a variable and
