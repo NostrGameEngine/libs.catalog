@@ -12,7 +12,7 @@ import tomllib
 
 from release_train import (
     CATALOG, ORG, RELEASE_CONTROL_FILES, TrainError, VERSION, api, branch_sha, central_has, central_has_any, encode, git_tag_sha, load_manifest,
-    read_catalog, repo_path, version_core, wait_for, workflow_blocker,
+    native_version_blocker, read_catalog, repo_path, version_core, wait_for, workflow_blocker,
 )
 
 
@@ -134,9 +134,9 @@ def leaf_context():
     native_version_header = definition.get("native_version_header")
     if native_version_header:
         header = (source / native_version_header).read_text(encoding="utf-8")
-        native_version = re.search(r'^\s*#define\s+RTC_VERSION\s+"(\d+\.\d+\.\d+)"', header, re.MULTILINE)
-        if not native_version or not re.fullmatch(re.escape(native_version[1]) + r"(?:\.\d+|\.nge\d+)?", version):
-            raise TrainError("Release version must match the bundled libdatachannel")
+        blocker = native_version_blocker(header, version)
+        if blocker:
+            raise TrainError(blocker)
     previous = api(repo_path(repo, "releases/latest"), optional=True)
     baseline = previous["tag_name"] if previous else definition.get("baseline_tag")
     if not baseline:

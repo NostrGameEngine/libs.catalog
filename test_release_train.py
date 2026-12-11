@@ -1,3 +1,4 @@
+import base64
 import contextlib
 import io
 import json
@@ -8,7 +9,8 @@ from unittest import mock
 from urllib.error import HTTPError
 
 from release_train import (
-    TrainError, artifact_paths, build_plan, central_has, execute, order_repositories,
+    RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, api, artifact_paths, build_plan, central_has, execute,
+    native_version_preflight, order_repositories,
     show_plan, version_core, workflow_blocker,
 )
 from release_train_workflow import update_versions, validated_request
@@ -56,6 +58,23 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertLess(version_core("0.24.1.nge9"), version_core("0.24.1.nge10"))
         self.assertLess(version_core("1.7.5-nge2"), version_core("1.7.5-nge3"))
         self.assertEqual(version_core("0.3"), version_core("0.3.0"))
+
+    def test_native_version_preflight_uses_the_pinned_submodule_and_only_reads(self):
+        wrapper, native = "a" * 40, "b" * 40
+        definition = {"native_version_header": "jni/libdatachannel/include/rtc/version.h"}
+        submodule = {"sha": native, "submodule_git_url": RTC_SUBMODULE_URL}
+        header = {"content": base64.b64encode(b'#define RTC_VERSION "0.24.6"\n').decode(), "encoding": "base64"}
+        with mock.patch("release_train.api", side_effect=[submodule, header, submodule, header]) as request:
+            self.assertIn("bundled libdatachannel 0.24.6",
+                          native_version_preflight("libdatachannel-java", definition, wrapper, "0.24.1.nge10"))
+            self.assertIsNone(native_version_preflight("libdatachannel-java", definition, wrapper, "0.24.6.nge1"))
+        self.assertEqual([
+            mock.call(f"/repos/NostrGameEngine/libdatachannel-java/contents/jni/libdatachannel?ref={wrapper}", optional=True),
+            mock.call(RTC_PUBLIC_HEADER + native, optional=True),
+        ] * 2, request.call_args_list)
+        with mock.patch("release_train.subprocess.run") as request, self.assertRaises(TrainError):
+            api(RTC_PUBLIC_HEADER + native, {"content": "not allowed"}, method="PUT")
+        request.assert_not_called()
 
     def test_dry_run_uses_read_only_and_marks_existing_as_skipped(self):
         cfg = {"root": "ngengine", "repositories": {
