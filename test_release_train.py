@@ -1,5 +1,8 @@
 import contextlib
 import io
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
@@ -121,6 +124,97 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertEqual(["/repos/NostrGameEngine/libs.catalog/actions/workflows/record-release-train.yml/dispatches"], writes)
         self.assertTrue(record["finished"])
         self.assertEqual(after, state["catalog"])
+
+    def test_downstream_dispatch_requires_central_and_updated_catalog_after_resume(self):
+        version = "0.3.0"
+        before, middle, after = "a" * 40, "b" * 40, "c" * 40
+        library, engine = "library", "ngengine"
+        candidates = [dict(repo=repo, decision="release", branch="main", proposed=version,
+                           artifacts=[f"org.ngengine:{repo}"], catalog_keys=[repo],
+                           workflow="release-train.yml", publisher_workflow="publish.yml", head=letter * 40)
+                      for repo, letter in [(library, "d"), (engine, "e")]]
+        state = dict(id="0123abcdef45", plan={"repositories": [candidates[0],
+                     {"repo": "unchanged", "decision": "skip"}, candidates[1]]}, catalog=before, progress={})
+        success = dict(status="completed", conclusion="success")
+        dispatches, central_checks = {}, []
+        catalog = {"sha": before}
+        pins = {before: {}, middle: {library: version}, after: {library: version, engine: version}}
+        central = set()
+
+        def branch_sha(repo, branch):
+            self.assertEqual("main", branch)
+            if repo == "libs.catalog":
+                return catalog["sha"]
+            return next(row["head"] for row in candidates if row["repo"] == repo)
+
+        def api(path, payload=None, **_):
+            _, _, _, repo, suffix = path.split("/", 4)
+            if suffix == "actions/workflows/dispatch-release-train.yml/dispatches":
+                self.assertEqual("libs.catalog", repo)
+                inputs = payload["inputs"]
+                target = inputs["repository"]
+                self.assertNotIn(target, dispatches)
+                if target == engine:
+                    self.assertIn(library, central_checks)
+                    self.assertEqual(middle, inputs["catalog_sha"])
+                dispatches[target] = inputs
+                return {"workflow_run_id": len(dispatches)}
+            if suffix.startswith("actions/workflows/release-train.yml/runs?"):
+                return {"workflow_runs": [{"id": 42, "display_title": "Release train " + dispatches[repo]["train_id"]}]}
+            if suffix == "actions/runs/42":
+                return success
+            if suffix == f"releases/tags/{version}":
+                inputs = dispatches[repo]
+                body = f"Release train {inputs['train_id']}; catalog {inputs['catalog_sha']}."
+                return dict(draft=False, prerelease=False, body=body)
+            if suffix.startswith("actions/workflows/publish.yml/runs?"):
+                return {"workflow_runs": [success]}
+            if suffix == "actions/workflows/record-release-train.yml/dispatches":
+                self.assertEqual("libs.catalog", repo)
+                self.assertIn(payload["inputs"]["repository"], central)
+                return None
+            self.fail(f"Unexpected API call: {path}")
+
+        def central_has(artifacts, tag):
+            self.assertEqual(version, tag)
+            artifact, = artifacts
+            repo = artifact.split(":")[1]
+            central_checks.append(repo)
+            return repo in central
+
+        def wait_once(check, deadline, description):
+            result = check()
+            if not result:
+                raise TrainError(f"Timed out waiting for {description}")
+            return result
+
+        with TemporaryDirectory() as directory, mock.patch("release_train.api", side_effect=api), \
+                mock.patch("release_train.branch_sha", side_effect=branch_sha), \
+                mock.patch("release_train.git_tag_sha", return_value="f" * 40), \
+                mock.patch("release_train.central_has", side_effect=central_has), \
+                mock.patch("release_train.read_catalog", side_effect=pins.__getitem__), \
+                mock.patch("release_train.wait_for", side_effect=wait_once), contextlib.redirect_stdout(io.StringIO()):
+            path = Path(directory) / "train.json"
+            with self.assertRaisesRegex(TrainError, "Maven Central"):
+                execute(path, state, 10)
+            self.assertEqual([library], list(dispatches))
+
+            central.add(library)
+            with self.assertRaisesRegex(TrainError, "catalog update"):
+                execute(path, json.loads(path.read_text(encoding="utf-8")), 10)
+            self.assertEqual([library], list(dispatches))
+
+            catalog["sha"] = middle
+            with self.assertRaisesRegex(TrainError, "Maven Central"):
+                execute(path, json.loads(path.read_text(encoding="utf-8")), 10)
+            self.assertEqual([library, engine], list(dispatches))
+
+            central.add(engine)
+            catalog["sha"] = after
+            execute(path, json.loads(path.read_text(encoding="utf-8")), 10)
+            finished = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(after, finished["catalog"])
+            self.assertTrue(all(row["finished"] for row in finished["progress"].values()))
 
     def test_relay_does_not_accept_unregistered_repositories_or_shell_input(self):
         request = dict(RELEASE_REPOSITORY="nge-platforms", RELEASE_TRAIN_ID="0123abcdef45-nge-platforms",
