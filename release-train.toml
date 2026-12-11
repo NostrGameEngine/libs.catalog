@@ -46,6 +46,8 @@ publisher_workflow = "build.yml"
 publisher_name = "Build and Publish"
 branch = "master"
 catalog_keys = ["nostrads"]
+pin_keys = ["ngePlatform", "nostr4j", "saferalloc"]
+pin_aliases = { ngePlatformTeaVM = "ngePlatform" }
 artifacts = ["org.ngengine:nostrads"]
 depends_on = ["nostr4j"]
 
@@ -63,6 +65,7 @@ publisher_workflow = "build.yml"
 publisher_name = "Build and Publish"
 branch = "master"
 catalog_keys = ["bolt11"]
+pin_keys = ["bech32"]
 artifacts = ["org.ngengine:bolt11"]
 depends_on = ["bech32"]
 
@@ -93,6 +96,9 @@ catalog_keys = ["box2d4j"]
 artifacts = ["org.ngengine:box2d4j"]
 
 [repositories.chicory]
+publisher = "github-release"
+publisher_workflow = "release.yaml"
+publisher_name = "release"
 branch = "main"
 catalog_keys = ["chicory"]
 artifacts = ["org.ngengine.chicory:runtime", "org.ngengine.chicory:wasm"]
@@ -116,6 +122,10 @@ artifacts = ["org.ngengine.basis:jbasis-universal-decoder", "org.ngengine.basis:
 baseline_tag = "0.1"
 
 [repositories.libdatachannel-java]
+publisher = "github-release"
+publisher_workflow = "gradle.yml"
+publisher_name = "Build"
+native_version_header = "jni/libdatachannel/include/rtc/version.h"
 branch = "master"
 catalog_keys = ["libdatachannelJava"]
 artifacts = ["org.ngengine:libdatachannel-java", "org.ngengine:libdatachannel-java-arch-detect",
@@ -145,6 +155,7 @@ artifacts = ["org.ngengine:mokavm-core", "org.ngengine:mokavm-classlib", "org.ng
 publisher = "github-release"
 publisher_workflow = "maven-release.yml"
 publisher_name = "Maven Central Release"
+validation_workflow = "maven-snapshot.yml"
 branch = "master"
 catalog_keys = ["nanosvgChicoryJava"]
 pin_keys = ["chicory"]

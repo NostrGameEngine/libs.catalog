@@ -24,6 +24,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: release-train-publisher
+  cancel-in-progress: false
+
 jobs:
   start:
     runs-on: ubuntu-latest
@@ -43,6 +47,7 @@ jobs:
         with:
           ref: ${{ inputs.source_sha }}
           path: source
+          submodules: ${{ github.repository == 'NostrGameEngine/libdatachannel-java' && 'true' || 'false' }}
           persist-credentials: false
       - uses: actions/setup-python@v6
         with:

@@ -74,6 +74,8 @@ class ReleasePlanTest(unittest.TestCase):
             update_versions(source, ["ngePlatform"], "0.2.5")
         with self.assertRaises(TrainError):
             update_versions(source, ["ngePlatformSnapshot"], "0.3.0")
+        timestamped = source.replace("0.2.6", "0.3.0-20261020.203124-146")
+        self.assertEqual(source.replace("0.2.6", "0.3.0"), update_versions(timestamped, ["ngePlatform"], "0.3.0"))
 
 
 if __name__ == "__main__":

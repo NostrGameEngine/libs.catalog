@@ -54,7 +54,9 @@ def update_versions(text, keys, version):
         old = parsed["versions"].get(key)
         if old is not None and (not isinstance(old, str) or not VERSION.fullmatch(old)):
             raise TrainError(f"{key}: expected a plain version pin")
-        if old and old != version and version_core(version) <= version_core(old):
+        replaces_snapshot = old is not None and bool(re.fullmatch(
+            re.escape(version) + r"-(?:SNAPSHOT|\d{8}\.\d{6}-\d+)", old, re.IGNORECASE))
+        if old and old != version and not replaces_snapshot and version_core(version) <= version_core(old):
             raise TrainError(f"{key}: refusing to replace {old} with {version}")
         if old is not None:
             pattern = rf'(?m)^({re.escape(key)}[ \t]*=[ \t]*)"[^"\n]*"'
@@ -129,6 +131,12 @@ def leaf_context():
     if definition.get("publisher") != "github-release":
         raise TrainError("This repository does not yet have a validated publication adapter")
     version = payload["version"]
+    native_version_header = definition.get("native_version_header")
+    if native_version_header:
+        header = (source / native_version_header).read_text(encoding="utf-8")
+        native_version = re.search(r'^\s*#define\s+RTC_VERSION\s+"(\d+\.\d+\.\d+)"', header, re.MULTILINE)
+        if not native_version or not re.fullmatch(re.escape(native_version[1]) + r"(?:\.\d+|\.nge\d+)?", version):
+            raise TrainError("Release version must match the bundled libdatachannel")
     previous = api(repo_path(repo, "releases/latest"), optional=True)
     baseline = previous["tag_name"] if previous else definition.get("baseline_tag")
     if not baseline:
@@ -147,7 +155,8 @@ def leaf_context():
 
 
 def leaf_catalog_delta(definition, catalog, source):
-    pins = definition.get("pin_keys", [])
+    pins = {key: key for key in definition.get("pin_keys", [])}
+    pins.update(definition.get("pin_aliases", {}))
     if not pins:
         return []
     path = definition.get("catalog_path", "gradle/libs.versions.toml")
@@ -157,10 +166,10 @@ def leaf_catalog_delta(definition, catalog, source):
     original = file.read_text(encoding="utf-8")
     previous = tomllib.loads(original)["versions"]
     updated = original
-    for pin in pins:
-        if pin not in previous or pin not in catalog:
+    for pin, owner_key in pins.items():
+        if pin not in previous or owner_key not in catalog:
             raise TrainError(f"Cannot align undeclared catalog pin {pin}")
-        updated = update_versions(updated, [pin], catalog[pin])
+        updated = update_versions(updated, [pin], catalog[owner_key])
     if original == updated:
         return []
     file.write_text(updated, encoding="utf-8")
@@ -204,7 +213,7 @@ def publish_leaf():
             state = api(repo_path(repo, f"pulls/{status['number']}"))
             if state["state"] != "open" or state["head"]["sha"] != status["head"]["sha"]:
                 raise TrainError("Catalog PR changed or closed during validation")
-            workflow = encode(definition["publisher_workflow"])
+            workflow = encode(definition.get("validation_workflow", definition["publisher_workflow"]))
             runs = api(repo_path(repo, f"actions/workflows/{workflow}/runs?event=pull_request"
                                      f"&head_sha={status['head']['sha']}&per_page=1"))["workflow_runs"]
             if not runs or runs[0]["status"] != "completed":

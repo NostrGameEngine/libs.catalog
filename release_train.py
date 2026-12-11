@@ -101,7 +101,7 @@ def order_repositories(repositories, root):
         active.add(repo)
         definition = repositories[repo]
         dependencies = set(definition.get("depends_on", []))
-        for key in definition.get("pin_keys", []):
+        for key in [*definition.get("pin_keys", []), *definition.get("pin_aliases", {}).values()]:
             if key not in version_owners:
                 raise TrainError(f"{repo}: catalog pin {key} has no release owner")
             dependencies.add(version_owners[key])
@@ -388,16 +388,22 @@ def execute(path, state, timeout):
 
         # A completion callback can arrive before Maven Central replication. After independently confirming
         # availability, the scheduler may ask the catalog-only recorder to reconcile the same stable version.
-        if not verified_catalog() and not record.get("record_requested"):
-            record["record_requested"] = True
-            save_state(path, state)
-            api(repo_path(CATALOG, "actions/workflows/record-release-train.yml/dispatches"), {
-                "ref": "main", "inputs": {
-                    "repository": repo, "train_id": identity, "version": row["proposed"],
-                    "source_sha": record["published_sha"], "catalog_sha": record["catalog_sha"],
-                },
-            })
-        state["catalog"] = wait_for(verified_catalog, deadline, f"{repo} catalog update")
+        def verify_or_reconcile_catalog():
+            verified = verified_catalog()
+            now = time.time()
+            if not verified and now - record.get("record_requested_at", 0) >= 120:
+                # Recording the same validated release is safe to retry; publication is not.
+                api(repo_path(CATALOG, "actions/workflows/record-release-train.yml/dispatches"), {
+                    "ref": "main", "inputs": {
+                        "repository": repo, "train_id": identity, "version": row["proposed"],
+                        "source_sha": record["published_sha"], "catalog_sha": record["catalog_sha"],
+                    },
+                })
+                record["record_requested_at"] = now
+                save_state(path, state)
+            return verified
+
+        state["catalog"] = wait_for(verify_or_reconcile_catalog, deadline, f"{repo} catalog update")
         record["finished"] = True
         save_state(path, state)
         print(f"{repo}: {row['proposed']} verified in Maven Central and catalog", flush=True)
