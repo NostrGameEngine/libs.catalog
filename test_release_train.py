@@ -9,7 +9,8 @@ from unittest import mock
 from urllib.error import HTTPError
 
 from release_train import (
-    RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, api, artifact_paths, baseline_artifacts, build_plan, central_has, central_has_any,
+    RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, align_catalog_pins, api, artifact_paths, baseline_artifacts,
+    build_plan, catalog_pin_bindings, central_has, central_has_any,
     execute, load_manifest, native_version_preflight, order_repositories,
     show_plan, update_versions, version_core, workflow_blocker,
 )
@@ -22,6 +23,14 @@ class ReleasePlanTest(unittest.TestCase):
                     "A": {"catalog_keys": ["alpha"], "depends_on": ["B"]},
                     "B": {"catalog_keys": ["beta"]}}
         self.assertEqual(["B", "A", "engine"], order_repositories(manifest, "engine"))
+
+    def test_lnurl_build_uses_the_published_platforms_pin(self):
+        repositories = load_manifest(Path(__file__).with_name("release-train.toml"))["repositories"]
+        self.assertIn("nge-platforms", order_repositories(repositories, "lnurl4j")[:-1])
+        source = '[versions]\nngePlatform = "0.2.4"\nngePlatformSnapshot = "0.3.0-SNAPSHOT"\nbech32 = "1.2.1"\n'
+        updated = align_catalog_pins(source, catalog_pin_bindings(repositories["lnurl4j"]),
+                                     {"ngePlatform": "0.3.0", "bech32": "1.2.2"})
+        self.assertEqual(source.replace("0.2.4", "0.3.0").replace("1.2.1", "1.2.2"), updated)
 
     def test_malformed_graph_fails_closed(self):
         for manifest in ({"A": {"depends_on": ["B"]}}, {"A": {"depends_on": ["A"]}},
