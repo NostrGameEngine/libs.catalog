@@ -1,4 +1,4 @@
-name: Prepare and start a verified repository release
+name: Validate a release train repository
 
 on:
   workflow_call:
@@ -16,23 +16,19 @@ on:
         type: string
         required: true
     secrets:
+      # Existing callers still forward these names. The central publisher never uses them here.
       RELEASE_REPOSITORY_APP_CLIENT_ID:
-        required: true
+        required: false
       RELEASE_REPOSITORY_APP_PRIVATE_KEY:
-        required: true
+        required: false
 
 permissions:
   contents: read
 
-concurrency:
-  group: release-train-publisher
-  cancel-in-progress: false
-
 jobs:
-  start:
+  validate:
     runs-on: ubuntu-latest
-    environment: release-train-publish
-    timeout-minutes: 90
+    timeout-minutes: 10
     defaults:
       run:
         shell: bash
@@ -43,17 +39,10 @@ jobs:
           ref: main
           path: release-control
           persist-credentials: false
-      - uses: actions/checkout@v6
-        with:
-          ref: ${{ inputs.source_sha }}
-          path: source
-          submodules: ${{ github.repository == 'NostrGameEngine/libdatachannel-java' && 'true' || 'false' }}
-          persist-credentials: false
       - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Validate release and prepare approved catalog pin changes
-        id: prepare
+      - name: Validate release and catalog pins without writing
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TRAIN_ID: ${{ inputs.train_id }}
@@ -61,23 +50,3 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           CATALOG_SHA: ${{ inputs.catalog_sha }}
         run: python3 release-control/release_train_workflow.py prepare-leaf
-      - name: Mint a repository-scoped GitHub App token
-        id: token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
-        with:
-          client-id: ${{ secrets.RELEASE_REPOSITORY_APP_CLIENT_ID }}
-          private-key: ${{ secrets.RELEASE_REPOSITORY_APP_PRIVATE_KEY }}
-          owner: NostrGameEngine
-          repositories: ${{ steps.prepare.outputs.repository }}
-          permission-contents: write
-          permission-pull-requests: write
-          permission-actions: read
-          permission-checks: read
-      - name: Release the validated branch SHA using the repository publisher
-        env:
-          GH_TOKEN: ${{ steps.token.outputs.token }}
-          RELEASE_TRAIN_ID: ${{ inputs.train_id }}
-          RELEASE_VERSION: ${{ inputs.version }}
-          SOURCE_SHA: ${{ inputs.source_sha }}
-          CATALOG_SHA: ${{ inputs.catalog_sha }}
-        run: python3 release-control/release_train_workflow.py publish-leaf

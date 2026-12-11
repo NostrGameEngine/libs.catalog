@@ -23,8 +23,10 @@ import uuid
 
 ORG = "NostrGameEngine"
 CATALOG = "libs.catalog"
+RELAY_WORKFLOW = "dispatch-release-train.yml"
 CENTRAL = "https://repo.maven.apache.org/maven2"
 CENTRAL_ATTEMPTS = 6
+DEFAULT_RELEASE_TIMEOUT = 48 * 60 * 60
 VERSION = re.compile(r"[0-9][0-9A-Za-z]*(?:[.-][0-9A-Za-z]+)*\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_.-]+\Z")
 RTC_SUBMODULE_URL = "https://github.com/paullouisageneau/libdatachannel.git"
@@ -560,21 +562,21 @@ def save_state(path, state):
             temporary.unlink(missing_ok=True)
 
 
-def find_run(row, identity):
-    data = api(repo_path(row["repo"], f"actions/workflows/{encode(row['workflow'])}/runs"
-                                   f"?event=workflow_dispatch&branch={encode(row['branch'])}&per_page=100"))
+def find_relay_run(identity):
+    data = api(repo_path(CATALOG, f"actions/workflows/{RELAY_WORKFLOW}/runs"
+                                 "?event=workflow_dispatch&branch=main&per_page=100"))
     for run in data["workflow_runs"]:
-        if run["display_title"] == f"Release train {identity}":
+        if run["display_title"] == f"Dispatch {identity}":
             return run["id"]
     return None
 
 
-def wait_for(check, deadline, description):
-    while time.monotonic() < deadline:
+def wait_for(check, deadline, description, *, interval=20):
+    while (remaining := deadline - time.monotonic()) > 0:
         result = check()
         if result:
             return result
-        time.sleep(20)
+        time.sleep(min(interval, remaining))
     raise TrainError(f"Timed out waiting for {description}; resume using the same state file")
 
 
@@ -598,9 +600,9 @@ def execute(path, state, timeout):
             state["progress"][repo] = record
             # Persist dispatch intent before the API call. Never automatically repeat an ambiguous dispatch.
             save_state(path, state)
-            # The server token is installed on the catalog only. This short-lived relay cannot edit source code.
+            # The server token is catalog-only. The protected workflow owns the separate publishing credential.
             try:
-                result = api(repo_path(CATALOG, "actions/workflows/dispatch-release-train.yml/dispatches"), {
+                result = api(repo_path(CATALOG, f"actions/workflows/{RELAY_WORKFLOW}/dispatches"), {
                     "ref": "main", "inputs": {
                         "repository": repo,
                         "train_id": identity, "version": row["proposed"], "source_sha": row["head"],
@@ -618,29 +620,23 @@ def execute(path, state, timeout):
             if result and result.get("workflow_run_id"):
                 record["relay_run"] = result["workflow_run_id"]
                 save_state(path, state)
-        if not record.get("run"):
-            def dispatched_run():
-                run = find_run(row, identity)
-                if run or not record.get("relay_run"):
-                    return run
-                relay = api(repo_path(CATALOG, f"actions/runs/{record['relay_run']}"))
-                if relay["status"] == "completed" and relay["conclusion"] != "success":
-                    raise TrainError(f"{repo}: dispatch failed ({relay['html_url']}); no downstream release started")
-                return None
-
-            record["run"] = wait_for(dispatched_run, deadline, f"{repo} workflow {identity}")
+        if not record.get("relay_run"):
+            record["relay_run"] = wait_for(lambda: find_relay_run(identity), deadline,
+                                           f"{repo} catalog workflow {identity}")
             save_state(path, state)
-        print(f"{repo}: waiting for workflow {record['run']}", flush=True)
+        print(f"{repo}: waiting for catalog workflow {record['relay_run']}", flush=True)
 
-        def successful_run():
-            run = api(repo_path(repo, f"actions/runs/{record['run']}"))
+        def successful_relay():
+            run = api(repo_path(CATALOG, f"actions/runs/{record['relay_run']}"))
+            if run["display_title"] != f"Dispatch {identity}" or run["event"] != "workflow_dispatch":
+                raise TrainError(f"{repo}: unexpected catalog run returned by GitHub")
             if run["status"] != "completed":
                 return False
             if run["conclusion"] != "success":
                 raise TrainError(f"{repo}: {run['conclusion']} ({run['html_url']}); downstream releases not started")
             return True
 
-        wait_for(successful_run, deadline, f"{repo} build and publication")
+        wait_for(successful_relay, deadline, f"{repo} catalog validation and publisher dispatch")
 
         def publisher_and_central_ready():
             tag = row["proposed"]
@@ -658,7 +654,7 @@ def execute(path, state, timeout):
                 raise TrainError(f"{repo}: publication workflow did not succeed")
             return False
 
-        wait_for(publisher_and_central_ready, deadline, f"{repo} publisher and Maven Central artifacts")
+        wait_for(publisher_and_central_ready, deadline, f"{repo} publisher and Maven Central artifacts", interval=120)
 
         def verified_catalog():
             sha = branch_sha(CATALOG, "main")
@@ -684,7 +680,7 @@ def execute(path, state, timeout):
                 save_state(path, state)
             return verified
 
-        state["catalog"] = wait_for(verify_or_reconcile_catalog, deadline, f"{repo} catalog update")
+        state["catalog"] = wait_for(verify_or_reconcile_catalog, deadline, f"{repo} catalog update", interval=60)
         record["finished"] = True
         save_state(path, state)
         print(f"{repo}: {row['proposed']} verified in Maven Central and catalog", flush=True)
@@ -698,7 +694,8 @@ def main():
     parser.add_argument("--execute", action="store_true", help="Publish: without this flag only read-only planning runs")
     parser.add_argument("--dry-run", action="store_true", help="Explicitly request read-only planning")
     parser.add_argument("--state", type=Path, default=Path("release-train-state.json"))
-    parser.add_argument("--timeout", type=int, default=28800, help="Maximum wait per repo, in seconds")
+    parser.add_argument("--timeout", type=int, default=DEFAULT_RELEASE_TIMEOUT,
+                        help="Maximum wait per repo in seconds (default: 48 hours)")
     args = parser.parse_args()
     if args.execute and args.dry_run:
         parser.error("--execute and --dry-run are mutually exclusive")

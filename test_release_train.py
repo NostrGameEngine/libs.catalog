@@ -11,16 +11,89 @@ import unittest
 from unittest import mock
 from urllib.error import HTTPError
 
+import release_train_workflow as workflow
 from release_train import (
-    RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, align_catalog_pins, api, artifact_paths, baseline_artifacts,
+    DEFAULT_RELEASE_TIMEOUT, RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, align_catalog_pins, api,
+    artifact_paths, baseline_artifacts,
     build_plan, catalog_coverage_issues, catalog_pin_bindings, central_has, central_has_any,
     execute, load_manifest, locked_state, native_version_preflight, order_repositories,
-    save_state, show_plan, update_versions, version_core, workflow_blocker,
+    save_state, show_plan, update_versions, version_core, wait_for, workflow_blocker,
 )
 from release_train_workflow import record_publication, validated_request
 
 
+class PublisherWorkflowTest(unittest.TestCase):
+    def test_publisher_rejects_other_workflows_and_refs_before_accessing_github(self):
+        approved = dict(GITHUB_REPOSITORY="NostrGameEngine/libs.catalog", GITHUB_REF="refs/heads/main",
+                        GITHUB_WORKFLOW_REF="NostrGameEngine/libs.catalog/.github/workflows/dispatch-release-train.yml@refs/heads/main")
+        for key, bad in (("GITHUB_REPOSITORY", "NostrGameEngine/ngengine"),
+                         ("GITHUB_REF", "refs/heads/next2"),
+                         ("GITHUB_WORKFLOW_REF", "NostrGameEngine/libs.catalog/.github/workflows/other.yml@refs/heads/main")):
+            with self.subTest(key=key), mock.patch.dict(os.environ, dict(approved, **{key: bad}), clear=True), \
+                    mock.patch.object(workflow, "branch_sha") as branch, \
+                    self.assertRaisesRegex(TrainError, "catalog dispatcher on main"):
+                workflow.release_context(central=True)
+            branch.assert_not_called()
+
+    def test_stage_only_updates_the_reviewed_catalog_path_and_opens_a_pr(self):
+        payload = dict(source_sha="a" * 40, catalog_sha="b" * 40, version="0.3.0",
+                       train_id="0123abcdef45-ngengine")
+        staged = "c" * 40
+        delta = ("gradle/libs.versions.toml", "d" * 40, b'[versions]\ndep = "0.3.0"\n')
+        with mock.patch.object(workflow, "release_context", return_value=("ngengine", {"branch": "next2"}, payload)), \
+                mock.patch.object(workflow, "catalog_delta", return_value=delta), \
+                mock.patch.object(workflow, "api", side_effect=[{}, {"commit": {"sha": staged}},
+                                                               {"head": {"sha": staged}, "number": 42}]) as api_call, \
+                mock.patch.object(workflow, "write_outputs") as write:
+            workflow.stage_publisher()
+
+        create_branch, update_file, open_pr = api_call.call_args_list
+        self.assertEqual("/repos/NostrGameEngine/ngengine/git/refs", create_branch.args[0])
+        self.assertEqual("refs/heads/release-train/0123abcdef45-ngengine", create_branch.args[1]["ref"])
+        self.assertEqual("/repos/NostrGameEngine/ngengine/contents/gradle/libs.versions.toml", update_file.args[0])
+        self.assertEqual({"method": "PUT"}, update_file.kwargs)
+        self.assertEqual(delta[2], base64.b64decode(update_file.args[1]["content"]))
+        self.assertEqual("/repos/NostrGameEngine/ngengine/pulls", open_pr.args[0])
+        self.assertEqual("next2", open_pr.args[1]["base"])
+        write.assert_called_once_with(pr_number=42, pr_head=staged)
+
+    def test_publisher_never_tags_with_missing_or_unapproved_pin_update(self):
+        payload = dict(source_sha="a" * 40, version="0.3.0")
+        delta = ("gradle/libs.versions.toml", "b" * 40, b"updated")
+        for pr, message in ((None, "exact catalog PR"), (("42", "c" * 40), "checks are not complete")):
+            with self.subTest(pr=pr), \
+                    mock.patch.object(workflow, "release_context", return_value=("ngengine", {"branch": "next2"}, payload)), \
+                    mock.patch.object(workflow, "catalog_delta", return_value=delta), \
+                    mock.patch.object(workflow, "catalog_pr_payload", return_value=pr), \
+                    mock.patch.object(workflow, "verify_catalog_commit"), \
+                    mock.patch.object(workflow, "catalog_checks_passed", return_value=False), \
+                    mock.patch.object(workflow, "api") as api_call, mock.patch.object(workflow, "run_command") as command, \
+                    self.assertRaisesRegex(TrainError, message):
+                workflow.finish_publisher()
+            api_call.assert_not_called()
+            command.assert_not_called()
+
+
 class ReleasePlanTest(unittest.TestCase):
+    def test_server_wait_can_outlast_a_day_of_maven_replication(self):
+        elapsed = 0
+        checks = 0
+
+        def artifact_visible():
+            nonlocal checks
+            checks += 1
+            return elapsed >= 25 * 60 * 60
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
+        with mock.patch("release_train.time.monotonic", side_effect=lambda: elapsed), \
+                mock.patch("release_train.time.sleep", side_effect=advance):
+            self.assertTrue(wait_for(artifact_visible, DEFAULT_RELEASE_TIMEOUT, "Maven Central", interval=120))
+        self.assertEqual(25 * 60 * 60, elapsed)
+        self.assertEqual(751, checks)
+
     def test_state_with_lock_suffix_is_not_created_by_locking(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "train.lock"
@@ -84,13 +157,14 @@ class ReleasePlanTest(unittest.TestCase):
                     self.assertRaisesRegex(TimeoutError, "dispatch response lost"):
                 execute(path, state, 10)
 
-            run = {"id": 42, "display_title": f"Release train {identity}"}
-            failure = {"status": "completed", "conclusion": "failure", "html_url": "https://example.test/42"}
+            run = {"id": 42, "display_title": f"Dispatch {identity}"}
+            failure = dict(run, event="workflow_dispatch", status="completed", conclusion="failure",
+                           html_url="https://example.test/42")
             with mock.patch("release_train.api", side_effect=[{"workflow_runs": [run]}, failure]) as request, \
                     contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(TrainError, "downstream"):
                 execute(path, json.loads(path.read_text()), 10)
             self.assertTrue(all(len(call.args) == 1 for call in request.call_args_list))
-            self.assertEqual(42, json.loads(path.read_text())["progress"]["ngengine"]["run"])
+            self.assertEqual(42, json.loads(path.read_text())["progress"]["ngengine"]["relay_run"])
 
     def test_explicit_github_dispatch_rejection_can_resume_after_correction(self):
         commit, catalog = "a" * 40, "b" * 40
@@ -124,7 +198,7 @@ class ReleasePlanTest(unittest.TestCase):
                 def stop_at_first_request(url, payload=None):
                     if status == 502:
                         self.assertIsNone(payload)
-                        self.assertIn("/release-train.yml/runs?", url)
+                        self.assertIn("/dispatch-release-train.yml/runs?", url)
                     else:
                         self.assertTrue(url.endswith("/dispatch-release-train.yml/dispatches"))
                         self.assertEqual(identity, payload["inputs"]["train_id"])
@@ -413,20 +487,22 @@ new-plugin = { id = "org.ngengine.new", version.ref = "unknown" }
         commit, before, after = "a" * 40, "b" * 40, "c" * 40
         row = dict(repo="ngengine", decision="release", branch="next2", proposed="0.3.0",
                    artifacts=["org.ngengine:nge-core"], catalog_keys=["ngengine"], publisher_workflow="main.yml")
-        record = dict(run=42, catalog_sha=before)
+        record = dict(relay_run=42, catalog_sha=before)
         state = dict(id="0123abcdef45", plan={"repositories": [row]}, catalog=before,
                      progress={"ngengine": record})
         release = dict(draft=False, prerelease=False, body=f"Release train 0123abcdef45-ngengine; catalog {before}.")
         success = dict(status="completed", conclusion="success", event="release", head_branch="0.3.0", head_sha=commit)
+        relay_success = dict(status="completed", conclusion="success", event="workflow_dispatch",
+                             display_title="Dispatch 0123abcdef45-ngengine")
 
-        def wait(check, deadline, description):
+        def wait(check, deadline, description, **_):
             value = check()
             if not value:
                 value = check()
             self.assertTrue(value, description)
             return value
 
-        with mock.patch("release_train.api", side_effect=[success, release, {"workflow_runs": [success]}, {}]) as api, \
+        with mock.patch("release_train.api", side_effect=[relay_success, release, {"workflow_runs": [success]}, {}]) as api, \
                 mock.patch("release_train.git_tag_sha", return_value=commit), \
                 mock.patch("release_train.central_has", return_value=True), \
                 mock.patch("release_train.branch_sha", side_effect=[before, after]), \
@@ -489,10 +565,10 @@ new-plugin = { id = "org.ngengine.new", version.ref = "unknown" }
                     self.assertEqual(middle, inputs["catalog_sha"])
                 dispatches[target] = inputs
                 return {"workflow_run_id": len(dispatches)}
-            if suffix.startswith("actions/workflows/release-train.yml/runs?"):
-                return {"workflow_runs": [{"id": 42, "display_title": "Release train " + dispatches[repo]["train_id"]}]}
-            if suffix == "actions/runs/42":
-                return success
+            if suffix.startswith("actions/runs/"):
+                self.assertEqual("libs.catalog", repo)
+                inputs = list(dispatches.values())[int(suffix.rsplit("/", 1)[-1]) - 1]
+                return dict(success, event="workflow_dispatch", display_title="Dispatch " + inputs["train_id"])
             if suffix == f"releases/tags/{version}":
                 inputs = dispatches[repo]
                 body = f"Release train {inputs['train_id']}; catalog {inputs['catalog_sha']}."
@@ -515,7 +591,7 @@ new-plugin = { id = "org.ngengine.new", version.ref = "unknown" }
             central_checks.append(repo)
             return repo in central
 
-        def wait_once(check, deadline, description):
+        def wait_once(check, deadline, description, **_):
             result = check()
             if not result:
                 raise TrainError(f"Timed out waiting for {description}")
