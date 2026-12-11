@@ -2,7 +2,9 @@ import base64
 import contextlib
 import io
 import json
+import os
 from pathlib import Path
+import stat
 from tempfile import TemporaryDirectory
 import unittest
 from unittest import mock
@@ -11,13 +13,54 @@ from urllib.error import HTTPError
 from release_train import (
     RTC_PUBLIC_HEADER, RTC_SUBMODULE_URL, TrainError, align_catalog_pins, api, artifact_paths, baseline_artifacts,
     build_plan, catalog_pin_bindings, central_has, central_has_any,
-    execute, load_manifest, native_version_preflight, order_repositories,
-    show_plan, update_versions, version_core, workflow_blocker,
+    execute, load_manifest, locked_state, native_version_preflight, order_repositories,
+    save_state, show_plan, update_versions, version_core, workflow_blocker,
 )
 from release_train_workflow import record_publication, validated_request
 
 
 class ReleasePlanTest(unittest.TestCase):
+    def test_state_with_lock_suffix_is_not_created_by_locking(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "train.lock"
+            with locked_state(path):
+                self.assertFalse(path.exists())
+                with self.assertRaisesRegex(TrainError, "Another release train"):
+                    with locked_state(path):
+                        self.fail("An existing lock was ignored")
+                save_state(path, {"progress": {}})
+            self.assertEqual({"progress": {}}, json.loads(path.read_text()))
+
+    def test_state_save_syncs_data_and_directory_without_clobbering_neighbor(self):
+        synced_types = []
+        real_sync = os.fsync
+
+        def capture_sync(fd):
+            synced_types.append(stat.S_IFMT(os.fstat(fd).st_mode))
+            real_sync(fd)
+
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "train.json"
+            other_file = path.with_suffix(".tmp")
+            other_file.write_text("unrelated", encoding="utf-8")
+            with mock.patch("release_train.os.fsync", side_effect=capture_sync):
+                save_state(path, {"dispatch": "attempted"})
+            self.assertEqual([stat.S_IFREG, stat.S_IFDIR], synced_types)
+            self.assertEqual({"dispatch": "attempted"}, json.loads(path.read_text()))
+            self.assertEqual("unrelated", other_file.read_text())
+            self.assertEqual(0o600, stat.S_IMODE(path.stat().st_mode))
+            self.assertCountEqual([path, other_file], path.parent.iterdir())
+
+    def test_interrupted_state_replace_leaves_previous_state_and_no_scratch_file(self):
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "train.json"
+            save_state(path, {"status": "previous"})
+            with mock.patch("release_train.os.replace", side_effect=OSError("test failure")):
+                with self.assertRaisesRegex(OSError, "test failure"):
+                    save_state(path, {"status": "new"})
+            self.assertEqual({"status": "previous"}, json.loads(path.read_text()))
+            self.assertEqual([path], list(path.parent.iterdir()))
+
     def test_dependencies_release_before_consumers_and_are_not_duplicated(self):
         manifest = {"engine": {"pin_keys": ["alpha", "beta"]},
                     "A": {"catalog_keys": ["alpha"], "depends_on": ["B"]},
