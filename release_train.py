@@ -43,7 +43,15 @@ def api(path, payload=None, *, optional=False, method="POST"):
     if payload is not None:
         command.extend(["--method", method, "--input", "-"])
         request = json.dumps(payload)
-    result = subprocess.run(command, input=request, capture_output=True, text=True, timeout=60, check=False)
+    attempts = 3 if payload is None else 1
+    for attempt in range(attempts):
+        try:
+            result = subprocess.run(command, input=request, capture_output=True, text=True, timeout=60, check=False)
+            break
+        except subprocess.TimeoutExpired:
+            if attempt + 1 == attempts:
+                raise
+            time.sleep(2 ** (attempt + 1))
     if result.returncode:
         if optional and "HTTP 404" in result.stderr:
             return None
@@ -136,6 +144,7 @@ def central_has(coordinates, version):
                             return False
                     break
                 except urllib.error.HTTPError as error:
+                    error.close()
                     if error.code == 404:
                         return False
                     if error.code not in (429, 502, 503, 504) or attempt == 3:
