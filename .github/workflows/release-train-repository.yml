@@ -63,7 +63,7 @@ jobs:
         run: python3 release-control/release_train_workflow.py prepare-leaf
       - name: Mint a repository-scoped GitHub App token
         id: token
-        uses: actions/create-github-app-token@v3
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ secrets.RELEASE_REPOSITORY_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_REPOSITORY_APP_PRIVATE_KEY }}
