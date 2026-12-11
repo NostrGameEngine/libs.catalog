@@ -89,6 +89,8 @@ instead of dispatching it twice. It stops on a failed publisher or unverified
 catalog update. Do not delete the state file to retry a partial release:
 inspect the existing tag, publication and run first. The next repository only
 starts after both the exact Maven artifacts and the updated catalog pins exist.
+The publisher must succeed for that exact tag and commit; a successful run for
+a different release at the same commit is not enough.
 
 Do not use the real mode to validate this repository. Use the dry run and the
 unit tests instead:

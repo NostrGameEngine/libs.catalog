@@ -13,7 +13,7 @@ from release_train import (
     execute, load_manifest, native_version_preflight, order_repositories,
     show_plan, update_versions, version_core, workflow_blocker,
 )
-from release_train_workflow import validated_request
+from release_train_workflow import record_publication, validated_request
 
 
 class ReleasePlanTest(unittest.TestCase):
@@ -235,7 +235,7 @@ class ReleasePlanTest(unittest.TestCase):
         state = dict(id="0123abcdef45", plan={"repositories": [row]}, catalog=before,
                      progress={"ngengine": record})
         release = dict(draft=False, prerelease=False, body=f"Release train 0123abcdef45-ngengine; catalog {before}.")
-        success = dict(status="completed", conclusion="success")
+        success = dict(status="completed", conclusion="success", event="release", head_branch="0.3.0", head_sha=commit)
 
         def wait(check, deadline, description):
             value = check()
@@ -257,6 +257,21 @@ class ReleasePlanTest(unittest.TestCase):
         self.assertTrue(record["finished"])
         self.assertEqual(after, state["catalog"])
 
+    def test_receipt_rejects_a_publisher_run_for_another_tag_at_the_same_commit(self):
+        repo, sha = "library", "a" * 40
+        payload = dict(version="0.3.0", source_sha=sha, train_id="0123abcdef45-library", catalog_sha="b" * 40)
+        release = dict(draft=False, prerelease=False,
+                       body=f"Release train {payload['train_id']}; catalog {payload['catalog_sha']}.")
+        older_publisher = dict(status="completed", conclusion="success", event="release",
+                               head_branch="0.2.0", head_sha=sha)
+        with mock.patch("release_train_workflow.api", return_value=release), \
+                mock.patch("release_train_workflow.git_tag_sha", return_value=sha), \
+                mock.patch("release_train.api", return_value={"workflow_runs": [older_publisher]}), \
+                mock.patch("release_train_workflow.central_has") as central, \
+                self.assertRaisesRegex(TrainError, "publisher has not succeeded"):
+            record_publication(repo, {"publisher_workflow": "publish.yml"}, payload)
+        central.assert_not_called()
+
     def test_downstream_dispatch_requires_central_and_updated_catalog_after_resume(self):
         version = "0.3.0"
         before, middle, after = "a" * 40, "b" * 40, "c" * 40
@@ -271,7 +286,8 @@ class ReleasePlanTest(unittest.TestCase):
         dispatches, central_checks = {}, []
         catalog = {"sha": before}
         pins = {before: {}, middle: {library: version}, after: {library: version, engine: version}}
-        central = set()
+        publishers, central = set(), set()
+        published_sha = "f" * 40
 
         def branch_sha(repo, branch):
             self.assertEqual("main", branch)
@@ -300,7 +316,10 @@ class ReleasePlanTest(unittest.TestCase):
                 body = f"Release train {inputs['train_id']}; catalog {inputs['catalog_sha']}."
                 return dict(draft=False, prerelease=False, body=body)
             if suffix.startswith("actions/workflows/publish.yml/runs?"):
-                return {"workflow_runs": [success]}
+                runs = [dict(success, event="release", head_branch="0.2.0", head_sha=published_sha)]
+                if repo in publishers:
+                    runs.append(dict(success, event="release", head_branch=version, head_sha=published_sha))
+                return {"workflow_runs": runs}
             if suffix == "actions/workflows/record-release-train.yml/dispatches":
                 self.assertEqual("libs.catalog", repo)
                 self.assertIn(payload["inputs"]["repository"], central)
@@ -322,13 +341,19 @@ class ReleasePlanTest(unittest.TestCase):
 
         with TemporaryDirectory() as directory, mock.patch("release_train.api", side_effect=api), \
                 mock.patch("release_train.branch_sha", side_effect=branch_sha), \
-                mock.patch("release_train.git_tag_sha", return_value="f" * 40), \
+                mock.patch("release_train.git_tag_sha", return_value=published_sha), \
                 mock.patch("release_train.central_has", side_effect=central_has), \
                 mock.patch("release_train.read_catalog", side_effect=pins.__getitem__), \
                 mock.patch("release_train.wait_for", side_effect=wait_once), contextlib.redirect_stdout(io.StringIO()):
             path = Path(directory) / "train.json"
-            with self.assertRaisesRegex(TrainError, "Maven Central"):
+            with self.assertRaisesRegex(TrainError, "publisher and Maven Central"):
                 execute(path, state, 10)
+            self.assertEqual([library], list(dispatches))
+            self.assertEqual([], central_checks)
+
+            publishers.update((library, engine))
+            with self.assertRaisesRegex(TrainError, "Maven Central"):
+                execute(path, json.loads(path.read_text(encoding="utf-8")), 10)
             self.assertEqual([library], list(dispatches))
 
             central.add(library)

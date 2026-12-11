@@ -12,7 +12,7 @@ import time
 from release_train import (
     CATALOG, ORG, RELEASE_CONTROL_FILES, TrainError, VERSION, align_catalog_pins, api, baseline_artifacts,
     branch_sha, catalog_pin_bindings, central_has, central_has_any, encode, git_tag_sha, load_manifest,
-    local_catalog_path, native_version_blocker, read_catalog, repo_path, update_versions, version_core,
+    local_catalog_path, native_version_blocker, publisher_runs, read_catalog, repo_path, update_versions, version_core,
     wait_for, workflow_blocker,
 )
 
@@ -46,10 +46,9 @@ def record_publication(repo, definition, payload):
     marker = f"Release train {payload['train_id']}; catalog {payload['catalog_sha']}."
     if (release.get("body") or "").strip() != marker:
         raise TrainError(f"{repo}: the published release does not match the reported train")
-    published_runs = api(repo_path(repo, f"actions/workflows/{encode(definition['publisher_workflow'])}/runs"
-                                        f"?event=release&head_sha={payload['source_sha']}&per_page=100"))
+    published_runs = publisher_runs(repo, definition["publisher_workflow"], version, payload["source_sha"])
     if not any(run["status"] == "completed" and run["conclusion"] == "success"
-               for run in published_runs["workflow_runs"]):
+               for run in published_runs):
         raise TrainError(f"{repo}: the publisher has not succeeded for the reported release")
     if not central_has(definition["artifacts"], version):
         raise TrainError(f"{repo}: published artifacts are not available in Maven Central yet")
