@@ -88,11 +88,10 @@ depends_on = ["bech32"]
 publisher = "github-release"
 publisher_workflow = "build.yml"
 publisher_name = "Build and Publish"
-pin_keys = ["bech32"]
+pin_keys = ["bech32", "ngePlatform"]
 branch = "master"
 catalog_keys = ["lnurl", "lnurl4j"]
 artifacts = ["org.ngengine:lnurl4j"]
-depends_on = ["bech32"]
 
 [repositories.angle-builder]
 publisher = "github-release"
