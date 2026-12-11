@@ -23,8 +23,11 @@ import uuid
 ORG = "NostrGameEngine"
 CATALOG = "libs.catalog"
 CENTRAL = "https://repo.maven.apache.org/maven2"
+CENTRAL_ATTEMPTS = 6
 VERSION = re.compile(r"[0-9][0-9A-Za-z]*(?:[.-][0-9A-Za-z]+)*\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_.-]+\Z")
+RTC_SUBMODULE_URL = "https://github.com/paullouisageneau/libdatachannel.git"
+RTC_PUBLIC_HEADER = "/repos/paullouisageneau/libdatachannel/contents/include/rtc/version.h?ref="
 RELEASE_CONTROL_FILES = {
     ".github/workflows/release-train.yml",
     ".github/workflows/release-train-receipt.yml",
@@ -36,7 +39,8 @@ class TrainError(RuntimeError):
 
 
 def api(path, payload=None, *, optional=False, method="POST"):
-    if not path.startswith("/repos/" + ORG + "/"):
+    public_header_read = payload is None and re.fullmatch(re.escape(RTC_PUBLIC_HEADER) + r"[a-f0-9]{40}", path)
+    if not path.startswith("/repos/" + ORG + "/") and not public_header_read:
         raise TrainError("Only NostrGameEngine repositories are allowed")
     command = ["gh", "api", "-H", "X-GitHub-Api-Version: 2026-03-10", path]
     request = None
@@ -137,7 +141,7 @@ def central_has(coordinates, version):
     for coordinate in coordinates:
         for path in sorted(artifact_paths(coordinate, version)):
             request = urllib.request.Request(f"{CENTRAL}/{path}", method="HEAD")
-            for attempt in range(4):
+            for attempt in range(CENTRAL_ATTEMPTS):
                 try:
                     with urllib.request.urlopen(request, timeout=20) as result:
                         if not 200 <= result.status < 300:
@@ -147,14 +151,15 @@ def central_has(coordinates, version):
                     error.close()
                     if error.code == 404:
                         return False
-                    if error.code not in (429, 502, 503, 504) or attempt == 3:
-                        raise
+                    if error.code not in (429, 502, 503, 504) or attempt + 1 == CENTRAL_ATTEMPTS:
+                        raise TrainError(f"Maven Central HTTP {error.code} while verifying {path}") from error
                     retry_after = (error.headers or {}).get("Retry-After", "")
                     delay = 2 ** (attempt + 1)
                     if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) < 6:
                         delay = max(delay, int(retry_after))
                     if delay > 60:
-                        raise TrainError(f"Maven Central requested a retry after {delay} seconds; try again later") from error
+                        raise TrainError(f"Maven Central requested a retry after {delay} seconds while verifying "
+                                         f"{path}; try again later") from error
                     time.sleep(delay)
     return True
 
@@ -181,6 +186,31 @@ def git_tag_sha(repo, tag):
 def read_catalog(ref):
     data = api(repo_path(CATALOG, f"contents/libs.versions.toml?ref={encode(ref)}"))
     return tomllib.loads(base64.b64decode(data["content"]).decode("utf-8"))["versions"]
+
+
+def native_version_blocker(header, version):
+    native_version = re.search(r'^\s*#define\s+RTC_VERSION\s+"(\d+\.\d+\.\d+)"', header, re.MULTILINE)
+    if not native_version:
+        return "Unable to read the bundled libdatachannel version"
+    base = native_version[1]
+    if not re.fullmatch(re.escape(base) + r"(?:\.\d+|\.nge\d+)?", version):
+        return f"Release must match bundled libdatachannel {base}; supply a repository-specific --version"
+    return None
+
+
+def native_version_preflight(repo, definition, sha, version):
+    if not definition.get("native_version_header"):
+        return None
+    if repo != "libdatachannel-java" or definition["native_version_header"] != "jni/libdatachannel/include/rtc/version.h":
+        return "No read-only preflight for the configured native version header"
+    submodule = api(repo_path(repo, f"contents/jni/libdatachannel?ref={encode(sha)}"), optional=True)
+    if (not submodule or submodule.get("submodule_git_url") != RTC_SUBMODULE_URL or
+            not re.fullmatch(r"[a-f0-9]{40}", submodule.get("sha", ""))):
+        return "Unable to resolve the trusted libdatachannel submodule"
+    header = api(RTC_PUBLIC_HEADER + submodule["sha"], optional=True)
+    if not header or header.get("encoding") != "base64":
+        return "Unable to read the pinned libdatachannel version header"
+    return native_version_blocker(base64.b64decode(header["content"]).decode("utf-8"), version)
 
 
 def version_core(value):
@@ -259,6 +289,10 @@ def build_plan(cfg, batch, overrides):
         row["proposed"] = proposed
         if version_core(proposed) <= version_core(previous):
             row["reason"] = "Version must increase; supply a repository-specific --version"
+            continue
+        blocker = native_version_preflight(repo, item, row["head"], proposed)
+        if blocker:
+            row["reason"] = blocker
             continue
         if not item.get("catalog_keys"):
             row["reason"] = "No stable catalog key is configured"
