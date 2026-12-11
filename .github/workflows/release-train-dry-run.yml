@@ -1,0 +1,52 @@
+name: Release train dry run
+
+on:
+  pull_request:
+    paths:
+      - 'release_train*.py'
+      - 'render_release_workflows.py'
+      - 'test_release_train.py'
+      - 'release-train.toml'
+      - 'RELEASE_TRAIN.md'
+      - '.github/workflows/*release-train*.yml'
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Proposed train version (nothing will be published)
+        type: string
+        required: true
+      overrides:
+        description: Optional repository=version entries, one per line
+        type: string
+        required: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Test release planning and dispatch guards
+        run: python3 -m unittest -v
+      - name: Inspect public releases without dispatching
+        if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TRAIN_VERSION: ${{ inputs.version || '0.3.0' }}
+          TRAIN_OVERRIDES: ${{ inputs.overrides }}
+        run: |
+          set -o pipefail
+          overrides=()
+          while IFS= read -r override; do
+            if [[ -n "$override" ]]; then overrides+=(--version "$override"); fi
+          done <<< "$TRAIN_OVERRIDES"
+          python3 release_train.py --dry-run "${overrides[@]}" -- "$TRAIN_VERSION" | tee -a "$GITHUB_STEP_SUMMARY"

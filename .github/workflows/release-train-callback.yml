@@ -1,0 +1,29 @@
+name: Notify catalog after a repository release
+
+on:
+  workflow_call:
+    secrets:
+      RELEASE_CATALOG_REPORT_TOKEN:
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  notify:
+    if: github.event.workflow_run.event == 'release' && github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          repository: NostrGameEngine/libs.catalog
+          ref: main
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Send the verified release receipt
+        env:
+          GH_TOKEN: ${{ secrets.RELEASE_CATALOG_REPORT_TOKEN }}
+        run: python3 release_train_workflow.py notify-catalog
