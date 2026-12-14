@@ -53,7 +53,7 @@ jobs:
       CANDIDATE_SHA: ${{ inputs.candidate_sha }}
       ALLOWED_ENGINE_BRANCH: ${{ vars.RELEASE_CANDIDATE_ENGINE_BRANCH }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
@@ -95,7 +95,7 @@ jobs:
       CANDIDATE_SHA: ${{ inputs.candidate_sha }}
       ALLOWED_ENGINE_BRANCH: ${{ vars.RELEASE_CANDIDATE_ENGINE_BRANCH }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
