@@ -54,7 +54,7 @@ jobs:
     environment: release-train-dispatch
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
@@ -109,7 +109,7 @@ jobs:
       SOURCE_SHA: ${{ inputs.source_sha }}
       CATALOG_SHA: ${{ inputs.catalog_sha }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - uses: actions/setup-python@v6
