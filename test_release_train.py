@@ -22,6 +22,135 @@ from release_train import (
 from release_train_workflow import record_publication, validated_request
 
 
+class ReleaseReceiptTest(unittest.TestCase):
+    def setUp(self):
+        self.sha = "a" * 40
+        self.release = dict(tag_name="v0.18.2", draft=False, prerelease=False, body="Release notes")
+        self.run = dict(event="release", status="completed", conclusion="success", head_branch="v0.18.2",
+                        head_sha=self.sha, path=".github/workflows/publish.yml")
+        self.request = dict(RELEASE_REPOSITORY="mokavm", MANUAL_TAG="v0.18.2", RELEASE_VERSION="0.18.2",
+                            SOURCE_SHA=self.sha, RELEASE_TRAIN_ID="", CATALOG_SHA="")
+        self.catalog = '[versions]\nmokavm = "0.18.1"\nother = "2.0"\n'
+        self.file = dict(content=base64.b64encode(self.catalog.encode()).decode(), sha="c" * 40)
+
+    def notify(self, token="report"):
+        event = mock.mock_open(read_data=json.dumps({"workflow_run": self.run}))
+        with mock.patch.dict(os.environ, dict(GITHUB_REPOSITORY="NostrGameEngine/mokavm", GITHUB_EVENT_PATH="event",
+                                              RELEASE_CATALOG_REPORT_TOKEN=token), clear=True), \
+                mock.patch.object(workflow, "open", event, create=True), \
+                mock.patch.object(workflow, "api", return_value=self.release) as request, \
+                mock.patch.object(workflow, "git_tag_sha", return_value=self.sha):
+            workflow.notify_catalog()
+        return [call for call in request.call_args_list if len(call.args) > 1]
+
+    def test_manual_callback_dispatches_only_the_catalog_recorder(self):
+        self.assertEqual(self.notify(), [mock.call(
+            "/repos/NostrGameEngine/libs.catalog/actions/workflows/record-release-train.yml/dispatches",
+            {"ref": "main", "inputs": dict(repository="mokavm", version="0.18.2", source_sha=self.sha,
+                                           manual_tag="v0.18.2")}, token="report")])
+        with self.assertRaisesRegex(TrainError, "RELEASE_CATALOG_REPORT_TOKEN"):
+            self.notify(token="")
+
+    def test_ignored_releases_never_need_the_dispatch_credential(self):
+        for field in ("draft", "prerelease"):
+            with self.subTest(field=field), mock.patch.dict(self.release, {field: True}):
+                self.assertEqual([], self.notify(token=""))
+        for tag in ("v1.0-RC", "1.0.rc2", "1.0-SNAPSHOT", "1.0-beta.3", "1.0-20260101.123456-1"):
+            with self.subTest(tag=tag), mock.patch.dict(self.run, head_branch=tag), \
+                    mock.patch.dict(self.release, tag_name=tag):
+                self.assertEqual([], self.notify(token=""))
+        for change in (dict(event="push"), dict(conclusion="failure"), dict(path=".github/workflows/other.yml")):
+            with self.subTest(change=change), mock.patch.dict(self.run, change):
+                self.assertEqual([], self.notify(token=""))
+
+    def test_train_marker_is_preserved_and_cannot_be_submitted_as_manual(self):
+        self.release["body"] = f"Release train 012345abcdef-mokavm; catalog {'b' * 40}."
+        inputs = self.notify()[0].args[1]["inputs"]
+        self.assertEqual(dict(repository="mokavm", version="0.18.2", source_sha=self.sha,
+                              train_id="012345abcdef-mokavm", catalog_sha="b" * 40), inputs)
+        with mock.patch.object(workflow, "api", return_value=self.release), \
+                self.assertRaisesRegex(TrainError, "expected a manual release"):
+            record_publication(*validated_request(self.request, recording=True))
+        self.release["body"] = self.release["body"].replace("mokavm", "other")
+        with self.assertRaisesRegex(TrainError, "invalid release train metadata"):
+            self.notify()
+
+    def test_train_recorder_still_verifies_the_pinned_catalog_revision(self):
+        catalog_sha = "b" * 40
+        self.release["body"] = f"Release train 012345abcdef-mokavm; catalog {catalog_sha}."
+        request = dict(self.request, MANUAL_TAG="", RELEASE_TRAIN_ID="012345abcdef-mokavm", CATALOG_SHA=catalog_sha)
+        with mock.patch.object(workflow, "api", side_effect=[None, self.release, self.file]), \
+                mock.patch.object(workflow, "git_tag_sha", return_value=self.sha), \
+                mock.patch("release_train.api", return_value={"workflow_runs": [self.run]}), \
+                mock.patch.object(workflow, "read_catalog") as read, \
+                mock.patch.object(workflow, "central_has", return_value=True), \
+                mock.patch("release_train.put_file") as write:
+            record_publication(*validated_request(request, recording=True))
+        read.assert_called_once_with(catalog_sha)
+        write.assert_called_once()
+
+    def test_manual_input_is_record_only_and_preserves_known_version_formats(self):
+        with self.assertRaises(TrainError):
+            validated_request(self.request)
+        for change in (dict(MANUAL_TAG="0.18.1"), dict(CATALOG_SHA="b" * 40), dict(SOURCE_SHA="HEAD"),
+                       dict(RELEASE_TRAIN_ID="012345abcdef-mokavm"), dict(RELEASE_REPOSITORY="other"),
+                       dict(MANUAL_TAG="1.0-RC", RELEASE_VERSION="1.0-RC")):
+            with self.subTest(change=change), self.assertRaises(TrainError):
+                validated_request(self.request | change, recording=True)
+        for version in ("0.18.2", "0.11", "2026-05-09", "1.7.5-nge2", "0.24.1.nge10"):
+            request = dict(self.request, MANUAL_TAG=version, RELEASE_VERSION=version)
+            self.assertEqual(version, validated_request(request, recording=True)[2]["version"])
+
+    def test_manual_recorder_waits_for_artifacts_and_writes_only_the_declared_pin(self):
+        publication = validated_request(self.request, recording=True)
+        with mock.patch.object(workflow, "api", side_effect=[self.release, self.file]) as read, \
+                mock.patch.object(workflow, "git_tag_sha", return_value=self.sha), \
+                mock.patch("release_train.api", return_value={"workflow_runs": [self.run]}) as runs, \
+                mock.patch.object(workflow, "central_has", side_effect=[False, True]) as central, \
+                mock.patch.object(workflow.time, "sleep") as sleep, mock.patch("release_train.put_file") as write:
+            record_publication(*publication)
+        self.assertEqual(read.call_args_list[0].args, ("/repos/NostrGameEngine/mokavm/releases/tags/v0.18.2",))
+        self.assertIn("/actions/workflows/publish.yml/runs?", runs.call_args.args[0])
+        central.assert_called_with(publication[1]["artifacts"], "0.18.2")
+        sleep.assert_called_once_with(30)
+        write.assert_called_once()
+        path, data = write.call_args.args
+        self.assertEqual("/repos/NostrGameEngine/libs.catalog/contents/libs.versions.toml", path)
+        self.assertEqual(("main", self.file["sha"]), (data["branch"], data["sha"]))
+        self.assertEqual(self.catalog.replace("0.18.1", "0.18.2"), base64.b64decode(data["content"]).decode())
+
+    def test_manual_recorder_never_writes_unverified_repeated_or_older_versions(self):
+        publication = validated_request(self.request, recording=True)
+        with mock.patch.object(workflow, "git_tag_sha", return_value=self.sha) as tag, \
+                mock.patch("release_train.api", return_value={"workflow_runs": [self.run]}), \
+                mock.patch.object(workflow, "central_has", return_value=False), \
+                mock.patch.object(workflow.time, "sleep"), mock.patch("release_train.put_file") as write:
+            for change in (dict(tag_name="0.18.2"), dict(prerelease=True), dict(draft=True)):
+                with self.subTest(change=change), mock.patch.object(workflow, "api", return_value=self.release | change), \
+                        self.assertRaises(TrainError):
+                    record_publication(*publication)
+            with mock.patch.object(workflow, "api", return_value=self.release), self.assertRaises(TrainError):
+                tag.return_value = "b" * 40
+                record_publication(*publication)
+            tag.return_value = self.sha
+            with mock.patch.object(workflow, "api", return_value=self.release), \
+                    mock.patch.dict(self.run, conclusion="failure"), self.assertRaises(TrainError):
+                record_publication(*publication)
+            with mock.patch.object(workflow, "api", side_effect=[self.release, self.file]), \
+                    self.assertRaisesRegex(TrainError, "Maven Central"):
+                record_publication(*publication)
+            for old in ("0.18.2", "0.18.3"):
+                data = self.catalog.replace("0.18.1", old)
+                file = dict(self.file, content=base64.b64encode(data.encode()).decode())
+                with mock.patch.object(workflow, "api", side_effect=[self.release, file]):
+                    if old == "0.18.2":
+                        record_publication(*publication)
+                    else:
+                        with self.assertRaisesRegex(TrainError, "refusing to replace"):
+                            record_publication(*publication)
+        write.assert_not_called()
+
+
 class PublisherWorkflowTest(unittest.TestCase):
     def test_candidate_requires_credentials_check_on_its_exact_attempt(self):
         run = {"id": 12345, "run_attempt": 2}

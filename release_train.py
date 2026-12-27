@@ -48,7 +48,7 @@ class GitHubRequestError(TrainError):
         self.status = status
 
 
-def api(path, payload=None, *, optional=False, method="POST"):
+def api(path, payload=None, *, optional=False, method="POST", token=None):
     public_header_read = payload is None and re.fullmatch(re.escape(RTC_PUBLIC_HEADER) + r"[a-f0-9]{40}", path)
     if not path.startswith("/repos/" + ORG + "/") and not public_header_read:
         raise TrainError("Only NostrGameEngine repositories are allowed")
@@ -60,7 +60,8 @@ def api(path, payload=None, *, optional=False, method="POST"):
     attempts = 3 if payload is None else 1
     for attempt in range(attempts):
         try:
-            result = subprocess.run(command, input=request, capture_output=True, text=True, timeout=60, check=False)
+            result = subprocess.run(command, input=request, capture_output=True, text=True, timeout=60, check=False,
+                                    env=None if token is None else {**os.environ, "GH_TOKEN": token})
             break
         except subprocess.TimeoutExpired:
             if attempt + 1 == attempts:

@@ -8,9 +8,13 @@ on:
         type: string
         required: true
       train_id:
-        description: Release train step ID
+        description: Release train step ID (train releases only)
         type: string
-        required: true
+        required: false
+      manual_tag:
+        description: Exact stable tag for a release outside the train
+        type: string
+        required: false
       version:
         description: Published stable version
         type: string
@@ -20,16 +24,16 @@ on:
         type: string
         required: true
       catalog_sha:
-        description: Exact catalog revision consumed by the release
+        description: Exact catalog revision consumed by a train release
         type: string
-        required: true
+        required: false
 
 permissions:
   contents: read
 
 concurrency:
   group: release-train-catalog-write
-  cancel-in-progress: false
+  queue: max
 
 jobs:
   record:
@@ -53,6 +57,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           RELEASE_REPOSITORY: ${{ inputs.repository }}
           RELEASE_TRAIN_ID: ${{ inputs.train_id }}
+          MANUAL_TAG: ${{ inputs.manual_tag }}
           RELEASE_VERSION: ${{ inputs.version }}
           SOURCE_SHA: ${{ inputs.source_sha }}
           CATALOG_SHA: ${{ inputs.catalog_sha }}

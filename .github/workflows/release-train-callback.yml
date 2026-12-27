@@ -25,5 +25,6 @@ jobs:
           python-version: '3.12'
       - name: Send the verified release receipt
         env:
-          GH_TOKEN: ${{ secrets.RELEASE_CATALOG_REPORT_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_CATALOG_REPORT_TOKEN: ${{ secrets.RELEASE_CATALOG_REPORT_TOKEN }}
         run: python3 release_train_workflow.py notify-catalog

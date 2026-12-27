@@ -18,50 +18,74 @@ from release_train import (
 
 
 MANIFEST = Path(__file__).with_name("release-train.toml")
+# These are the stable formats ordered by version_core, including calendar and fork releases.
+MANUAL_VERSION = re.compile(r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]+(?:\.[0-9]+)*(?:[.-]nge[0-9]+)?)", re.I)
 
 
-def validated_request(environ):
+def validated_request(environ, *, recording=False):
     repo = environ["RELEASE_REPOSITORY"]
     definition = load_manifest(MANIFEST)["repositories"].get(repo)
     if not definition:
         raise TrainError("Repository is not in the release train allowlist")
-    release_id = environ["RELEASE_TRAIN_ID"]
-    if not re.fullmatch(r"[a-f0-9]{12}-" + re.escape(repo), release_id):
-        raise TrainError("Invalid train step identifier")
     version = environ["RELEASE_VERSION"]
     if not VERSION.fullmatch(version) or "SNAPSHOT" in version.upper():
         raise TrainError("Invalid stable version")
-    for key in ("SOURCE_SHA", "CATALOG_SHA"):
-        if not re.fullmatch(r"[a-f0-9]{40}", environ[key]):
-            raise TrainError(f"{key} must be a Git commit SHA")
+    if not re.fullmatch(r"[a-f0-9]{40}", environ["SOURCE_SHA"]):
+        raise TrainError("SOURCE_SHA must be a Git commit SHA")
+    manual_tag = environ.get("MANUAL_TAG")
+    if manual_tag:
+        if not recording or environ.get("RELEASE_TRAIN_ID") or environ.get("CATALOG_SHA"):
+            raise TrainError("Manual receipts are only valid for catalog recording without train metadata")
+        if manual_tag not in (version, "v" + version) or len(version) > 64 or not MANUAL_VERSION.fullmatch(version):
+            raise TrainError("Invalid stable manual release tag")
+        return repo, definition, dict(manual_tag=manual_tag, version=version, source_sha=environ["SOURCE_SHA"])
+    release_id = environ["RELEASE_TRAIN_ID"]
+    if not re.fullmatch(r"[a-f0-9]{12}-" + re.escape(repo), release_id):
+        raise TrainError("Invalid train step identifier")
+    if not re.fullmatch(r"[a-f0-9]{40}", environ["CATALOG_SHA"]):
+        raise TrainError("CATALOG_SHA must be a Git commit SHA")
     return repo, definition, dict(train_id=release_id, version=version,
                                  source_sha=environ["SOURCE_SHA"], catalog_sha=environ["CATALOG_SHA"])
 
 
 def record_publication(repo, definition, payload):
     version = payload["version"]
-    marker = f"Release train {payload['train_id']}; catalog {payload['catalog_sha']}."
-    releases = [(tag, api(repo_path(repo, f"releases/tags/{encode(tag)}"), optional=True))
-                for tag in (version, "v" + version)]
-    matching = [(tag, release) for tag, release in releases if release and (release.get("body") or "").strip() == marker]
-    if len(matching) != 1:
-        raise TrainError(f"{repo}: the published release does not match the reported train")
-    tag, release = matching[0]
+    if "manual_tag" in payload:
+        tag = payload["manual_tag"]
+        release = api(repo_path(repo, f"releases/tags/{encode(tag)}"))
+        if release["tag_name"] != tag or (release.get("body") or "").strip().startswith("Release train "):
+            raise TrainError(f"{repo}: expected a manual release for the exact tag")
+    else:
+        marker = f"Release train {payload['train_id']}; catalog {payload['catalog_sha']}."
+        releases = [(tag, api(repo_path(repo, f"releases/tags/{encode(tag)}"), optional=True))
+                    for tag in (version, "v" + version)]
+        matching = [(tag, release) for tag, release in releases
+                    if release and (release.get("body") or "").strip() == marker]
+        if len(matching) != 1:
+            raise TrainError(f"{repo}: the published release does not match the reported train")
+        tag, release = matching[0]
     if release["draft"] or release["prerelease"] or git_tag_sha(repo, tag) != payload["source_sha"]:
         raise TrainError(f"{repo}: release tag is not a stable publication for the reported SHA")
     published_runs = publisher_runs(repo, definition["publisher_workflow"], tag, payload["source_sha"])
     if not any(run["status"] == "completed" and run["conclusion"] == "success"
                for run in published_runs):
         raise TrainError(f"{repo}: the publisher has not succeeded for the reported release")
-    if not central_has(definition["artifacts"], version):
-        raise TrainError(f"{repo}: published artifacts are not available in Maven Central yet")
-    read_catalog(payload["catalog_sha"])
+    if "manual_tag" not in payload:
+        read_catalog(payload["catalog_sha"])
     path = repo_path(CATALOG, "contents/libs.versions.toml")
     file = api(path + "?ref=main")
     current = base64.b64decode(file["content"]).decode("utf-8")
     updated = update_versions(current, definition["catalog_keys"], version)
     if current == updated:
         return
+    # Manual releases have no scheduler to reconcile an early notification during Central replication.
+    attempts = 4 if "manual_tag" in payload else 1
+    for attempt in range(attempts):
+        if central_has(definition["artifacts"], version):
+            break
+        if attempt + 1 == attempts:
+            raise TrainError(f"{repo}: published artifacts are not available in Maven Central yet")
+        time.sleep(30)
     # Contents API requires the current blob SHA, so a concurrent write cannot be lost.
     # GITHUB_TOKEN is confined to libs.catalog and will not recursively trigger propagation on push.
     from release_train import put_file
@@ -307,16 +331,24 @@ def notify_catalog():
     release = api(repo_path(repo, f"releases/tags/{encode(tag)}"), optional=True)
     if not release or release["draft"] or release["prerelease"] or git_tag_sha(repo, tag) != run["head_sha"]:
         return
-    marker = re.fullmatch(r"Release train ([a-f0-9]{12}-[A-Za-z0-9_.-]+); catalog ([a-f0-9]{40})\.",
-                          (release.get("body") or "").strip())
-    if not marker or not marker[1].endswith(f"-{repo}"):
-        return
+    body = (release.get("body") or "").strip()
+    version = tag.removeprefix("v")
+    inputs = dict(repository=repo, version=version, source_sha=run["head_sha"])
+    if body.startswith("Release train "):
+        marker = re.fullmatch(rf"Release train ([a-f0-9]{{12}}-{re.escape(repo)}); catalog ([a-f0-9]{{40}})\.", body)
+        if not marker:
+            raise TrainError(f"{repo}: invalid release train metadata")
+        inputs.update(train_id=marker[1], catalog_sha=marker[2])
+    else:
+        if len(version) > 64 or not MANUAL_VERSION.fullmatch(version):
+            return
+        inputs["manual_tag"] = tag
+    token = os.environ.get("RELEASE_CATALOG_REPORT_TOKEN")
+    if not token:
+        raise TrainError("RELEASE_CATALOG_REPORT_TOKEN is required to notify libs.catalog")
     api(repo_path(CATALOG, "actions/workflows/record-release-train.yml/dispatches"), {
-        "ref": "main", "inputs": {
-            "repository": repo, "train_id": marker[1], "version": tag.removeprefix("v"),
-            "source_sha": run["head_sha"], "catalog_sha": marker[2],
-        },
-    })
+        "ref": "main", "inputs": inputs,
+    }, token=token)
 
 
 def main():
@@ -327,7 +359,7 @@ def main():
     if mode in handlers:
         handlers[mode]()
         return
-    repo, definition, payload = validated_request(os.environ)
+    repo, definition, payload = validated_request(os.environ, recording=mode == "record")
     if mode == "validate-dispatch":
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as stream:
             stream.write(f"repository={repo}\n")
