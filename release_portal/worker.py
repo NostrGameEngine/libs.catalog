@@ -63,6 +63,12 @@ class Scheduler:
         save_state(self.public_path, {"current": view, "last_release": self.data["last_release"],
                                       "can_resume": self.can_resume(), "real_enabled": self.allow_release})
 
+    def queue_preview(self, actor, branch, dry_run, repositories):
+        steps = [dict(repo=repo, phase="queued", version=None, run_id=None) for repo in repositories]
+        self.data["job"] = dict(id=uuid.uuid4().hex, version="Plan", branch=branch, dry_run=dry_run,
+                                operation="preview", actor=actor, status="queued", created=now(),
+                                updated=now(), steps=steps, events=[], message="Queued on the release server")
+
     def accept(self, data):
         data = validate_request(data, self.allowed, self.config["repositories"])
         with self.lock:
@@ -85,11 +91,8 @@ class Scheduler:
             elif action == "preview":
                 if self.can_resume() or (self.job and self.job["status"] in REVIEW):
                     return {"error": "Resolve or cancel the current release first", "status": 409}
-                steps = [dict(repo=repo, phase="queued", version=None, run_id=None) for repo in
-                         order_repositories(self.config["repositories"], self.config["root"])]
-                self.data["job"] = dict(id=uuid.uuid4().hex, version="Plan", branch=data["branch"], dry_run=data["dry_run"],
-                                        operation="preview", actor=data["actor"], status="queued", created=now(),
-                                        updated=now(), steps=steps, events=[], message="Queued on the release server")
+                order = order_repositories(self.config["repositories"], self.config["root"])
+                self.queue_preview(data["actor"], data["branch"], data["dry_run"], order)
             elif action == "stage":
                 if self.job["status"] != "awaiting-stage":
                     return {"error": "There is no plan awaiting candidate approval", "status": 409}
@@ -98,8 +101,13 @@ class Scheduler:
                 if not data["overrides"].keys() <= {row["repo"] for row in self.job["plan"]["repositories"]
                                                     if row["decision"] in ("release", "blocked")}:
                     return {"error": "Only repositories marked for release may be edited", "status": 400}
-                self.job.update(operation="stage", overrides=data["overrides"], status="queued", updated=now(),
-                                message="Candidate approved; verifying the selected versions")
+                order = order_repositories(self.config["repositories"], self.config["root"])
+                if order != [row["repo"] for row in self.job["plan"]["repositories"]]:
+                    # Approval for a saved preview never covers a newly added repository.
+                    self.queue_preview(data["actor"], self.job["branch"], self.job["dry_run"], order)
+                else:
+                    self.job.update(operation="stage", overrides=data["overrides"], status="queued", updated=now(),
+                                    message="Candidate approved; verifying the selected versions")
             elif action == "promote":
                 if not self.allow_release or self.job["dry_run"] or self.job["status"] != "awaiting-promotion":
                     return {"error": "No verified candidate can be promoted", "status": 409}

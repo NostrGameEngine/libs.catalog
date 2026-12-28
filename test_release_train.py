@@ -7,6 +7,7 @@ from pathlib import Path
 import stat
 import subprocess
 from tempfile import TemporaryDirectory
+import tomllib
 import unittest
 from unittest import mock
 from urllib.error import HTTPError
@@ -376,6 +377,56 @@ class ReleasePlanTest(unittest.TestCase):
                     "A": {"catalog_keys": ["alpha"], "depends_on": ["B"]},
                     "B": {"catalog_keys": ["beta"]}}
         self.assertEqual(["B", "A", "engine"], order_repositories(manifest, "engine"))
+
+    def test_meshoptimizer_ships_with_the_engine_without_an_engine_version_pin(self):
+        manifest = load_manifest(Path(__file__).with_name("release-train.toml"))
+        repositories = manifest["repositories"]
+        root = manifest["root"]
+        order = order_repositories(repositories, root)
+        name = "meshoptimizer4j"
+        self.assertEqual(1, order.count(name))
+        self.assertLess(order.index(name), order.index(root))
+        self.assertNotIn(name, catalog_pin_bindings(repositories[root]))
+        definition = repositories[name]
+        self.assertEqual(["org.ngengine:meshoptimizer4j"], definition["artifacts"])
+        self.assertEqual("publish.yml", definition["publisher_workflow"])
+        self.assertEqual("build.yml", definition["validation_workflow"])
+
+        source = Path(__file__).with_name("libs.versions.toml").read_text()
+        catalog = tomllib.loads(source)
+        for alias, key in [(name, name), (name + "-snapshot", name + "Snapshot")]:
+            entry = catalog["libraries"][alias]
+            self.assertEqual(definition["artifacts"][0], entry["module"])
+            self.assertEqual(key, entry["version"]["ref"])
+        updated = update_versions(source, definition["catalog_keys"], "99.0.0")
+        versions = tomllib.loads(updated)["versions"]
+        self.assertEqual("99.0.0", versions[name])
+        self.assertEqual(catalog["versions"][name + "Snapshot"], versions[name + "Snapshot"])
+
+    def test_first_candidate_does_not_block_unrelated_direct_releases(self):
+        library = dict(branch="main", artifacts=["org.ngengine:library"], catalog_keys=["library"],
+                       publisher_workflow="publish.yml", seed_version="0.1.0")
+        engine = dict(branch="next2", artifacts=["org.ngengine:engine"], catalog_keys=["engine"],
+                      publisher_workflow="build.yml", additional_repositories=["library"])
+        cfg = {"root": "engine", "repositories": {"engine": engine, "library": library}}
+        catalog = {"library": "0.1.0-SNAPSHOT"}
+        with mock.patch("release_train.branch_sha", return_value="a" * 40), \
+                mock.patch("release_train.read_catalog", return_value=catalog), \
+                mock.patch("release_train.api", return_value=None), \
+                mock.patch("release_train.central_has_any", return_value=False):
+            candidate = build_plan(cfg, None, {}, candidate=True, exclude_root=True)["repositories"][0]
+            self.assertEqual(("library", "release", "0.1.0"),
+                             (candidate["repo"], candidate["decision"], candidate["proposed"]))
+            direct = build_plan(cfg, "0.3.0", {}, exclude_root=True)
+            self.assertEqual("skip", direct["repositories"][0]["decision"])
+            self.assertFalse(direct["blockers"])
+            with mock.patch.dict(catalog, library="0.1.0"):
+                self.assertTrue(build_plan(cfg, "0.3.0", {}, exclude_root=True)["blockers"])
+            explicit = build_plan(cfg, "0.3.0", {"library": "0.1.0"}, exclude_root=True)
+            self.assertEqual("blocked", explicit["repositories"][0]["decision"])
+            engine["depends_on"] = engine.pop("additional_repositories")
+            required = build_plan(cfg, "0.3.0", {}, exclude_root=True)
+            self.assertEqual("blocked", required["repositories"][0]["decision"])
 
     def test_lnurl_build_uses_the_published_platforms_pin(self):
         repositories = load_manifest(Path(__file__).with_name("release-train.toml"))["repositories"]

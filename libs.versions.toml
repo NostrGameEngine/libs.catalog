@@ -9,6 +9,7 @@ imagewebpSnapshot = "1.3.0"
 libdatachannelJavaSnapshot = "0.24.1.nge9"
 libjgliosSnapshot = "0.0-SNAPSHOT"
 lnurlSnapshot = "0.0.6"
+meshoptimizer4jSnapshot = "0.1.0-SNAPSHOT"
 nanosvgChicoryJavaSnapshot = "0.2"
 ngengineSnapshot = "0.3.0-SNAPSHOT"
 ngePlatformSnapshot = "0.3.0-SNAPSHOT"
@@ -30,6 +31,7 @@ libdatachannelJava = "0.24.1.nge9"
 libjglios = "0.11"
 lnurl = "0.0.6"
 lnurl4j = "0.0.6"
+meshoptimizer4j = "0.1.0-SNAPSHOT"
 mokavm = "0.18.3"
 nanosvgChicoryJava = "0.2"
 ngengine = "0.2.0"
@@ -103,6 +105,7 @@ libjgliosGradlePluginSnapshot = { module = "org.ngengine:libjglios-gradle-plugin
 libjgliosOpenalIosSnapshot = { module = "org.ngengine:libjglios-openal-ios", version.ref = "libjgliosSnapshot" }
 libjgliosSdl3IosSnapshot = { module = "org.ngengine:libjglios-sdl3-ios", version.ref = "libjgliosSnapshot" }
 lnurl4j-snapshot = { module = "org.ngengine:lnurl4j", version.ref = "lnurlSnapshot" }
+meshoptimizer4j-snapshot = { module = "org.ngengine:meshoptimizer4j", version.ref = "meshoptimizer4jSnapshot" }
 nanosvg-chicory-java-snapshot = { module = "org.ngengine:nanosvg-chicory-java", version.ref = "nanosvgChicoryJavaSnapshot" }
 nge-auth-snapshot = { module = "org.ngengine:nge-auth", version.ref = "ngengineSnapshot" }
 nge-core-snapshot = { module = "org.ngengine:nge-core", version.ref = "ngengineSnapshot" }
@@ -154,6 +157,7 @@ libjgliosGradlePlugin = { module = "org.ngengine:libjglios-gradle-plugin", versi
 libjgliosOpenalIos = { module = "org.ngengine:libjglios-openal-ios", version.ref = "libjglios" }
 libjgliosSdl3Ios = { module = "org.ngengine:libjglios-sdl3-ios", version.ref = "libjglios" }
 lnurl4j = { module = "org.ngengine:lnurl4j", version.ref = "lnurl" }
+meshoptimizer4j = { module = "org.ngengine:meshoptimizer4j", version.ref = "meshoptimizer4j" }
 nanosvg-chicory-java = { module = "org.ngengine:nanosvg-chicory-java", version.ref = "nanosvgChicoryJava" }
 nge-auth = { module = "org.ngengine:nge-auth", version.ref = "ngengine" }
 nge-core = { module = "org.ngengine:nge-core", version.ref = "ngengine" }

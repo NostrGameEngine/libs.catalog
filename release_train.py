@@ -142,7 +142,10 @@ def order_repositories(repositories, root):
         if repo not in repositories:
             raise TrainError(f"Missing dependency repository {repo}")
         active.add(repo)
-        for dependency in sorted(repository_dependencies(repo, repositories[repo], owners)):
+        dependencies = repository_dependencies(repo, repositories[repo], owners)
+        if repo == root:
+            dependencies.update(repositories[root].get("additional_repositories", []))
+        for dependency in sorted(dependencies):
             visit(dependency)
         active.remove(repo)
         done.add(repo)
@@ -509,6 +512,7 @@ def build_plan(cfg, batch, overrides, *, inspect=None, engine_branch=None, candi
     rows = []
     root = cfg["root"]
     ordered = order_repositories(repositories, root)
+    unavailable = set()
     for repo in ordered:
         if inspect:
             inspect(repo)
@@ -535,6 +539,13 @@ def build_plan(cfg, batch, overrides, *, inspect=None, engine_branch=None, candi
             row.update(decision="release")
             continue
         if release is None and not item.get("baseline_tag"):
+            # Standalone projects bootstrap via the candidate flow. A direct train can
+            # proceed without them, but a consumer must never use an unpublished dependency.
+            if (repo in repositories[root].get("additional_repositories", [])
+                    and item.get("seed_version") and repo not in overrides):
+                row.update(decision="skip", reason="First release requires a candidate")
+                unavailable.add(repo)
+                continue
             row["reason"] = "No published release or audited baseline tag"
             continue
         tag = release["tag_name"] if release else item["baseline_tag"]
@@ -594,7 +605,6 @@ def build_plan(cfg, batch, overrides, *, inspect=None, engine_branch=None, candi
     catalog_versions = read_catalog(catalog)
     projected = dict(catalog_versions)
     owners = catalog_version_owners(repositories)
-    unavailable = set()
     blockers = []
     root_source = None
     if not exclude_root and repositories[root].get("audit_catalog"):
@@ -607,6 +617,12 @@ def build_plan(cfg, batch, overrides, *, inspect=None, engine_branch=None, candi
     for row in rows:
         repo = row["repo"]
         if row["decision"] == "skip":
+            if repo in unavailable:
+                # A stable catalog pin means this is no longer an unpublished project.
+                snapshot = repositories[repo]["seed_version"] + "-SNAPSHOT"
+                if any(catalog_versions.get(key) != snapshot for key in row["catalog_keys"]):
+                    blockers.append(f"{repo}: missing release baseline for the current catalog pin")
+                continue
             missing = [key for key in row["catalog_keys"] if catalog_versions.get(key) != row["previous"]]
             if missing:
                 blockers.append(f"{repo}: reconcile {', '.join(missing)} with the published {row['previous']}")

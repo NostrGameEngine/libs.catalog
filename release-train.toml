@@ -1,4 +1,4 @@
-# Release graph scoped to the artifacts consumed by NG Engine Next 2.
+# Release graph for NG Engine Next 2 and libraries shipped alongside it.
 # Existing external dependencies are resolved by the builds, never released by the train.
 root = "ngengine"
 
@@ -8,6 +8,8 @@ publisher_workflow = "main.yml"
 publisher_name = "Build NGE"
 branch = "next2"
 audit_catalog = true
+# These projects ship in the same train without providing a build dependency of the engine.
+additional_repositories = ["meshoptimizer4j"]
 catalog_keys = ["ngengine"]
 pin_keys = ["angle", "basisUniversal", "box2d4j", "imagewebp", "libjglios", "mokavm", "nanosvgChicoryJava",
     "ngePlatform", "nostr4j", "nostrads", "stbImage", "stbTruetype"]
@@ -44,6 +46,16 @@ artifacts = ["org.ngengine:nge-platform-common", "org.ngengine:nge-platform-jvm"
     "org.ngengine:nge-platform-teavm", "org.ngengine:nge-platform-json-lib"]
 # MokaVM is used only for the two affected WasmGC verification suites.
 depends_on = ["libdatachannel-java", "libJGLIOS", "mokavm", "saferalloc"]
+
+[repositories.meshoptimizer4j]
+publisher = "github-release"
+publisher_workflow = "publish.yml"
+publisher_name = "Publish"
+validation_workflow = "build.yml"
+branch = "main"
+seed_version = "0.1.0"
+catalog_keys = ["meshoptimizer4j"]
+artifacts = ["org.ngengine:meshoptimizer4j"]
 
 [repositories.nostr4j]
 publisher = "github-release"

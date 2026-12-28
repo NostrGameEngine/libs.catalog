@@ -189,6 +189,27 @@ class SchedulerTest(unittest.TestCase):
         self.assertNotIn("actor", view)
         self.assertNotIn("overrides", view)
 
+    def test_new_repository_requires_review_of_a_fresh_preview(self):
+        self.preview()
+        original = self.service.job["id"]
+        config = {"root": "test", "repositories": {"test": {"additional_repositories": ["library"]},
+                                                   "library": {}}}
+        recovered = worker.Scheduler(self.private, self.public, {MANAGER}, True, config)
+        self.assertEqual(202, self.action("stage", recovered, overrides={})["status"])
+        self.assertNotEqual(original, recovered.job["id"])
+        self.assertFalse(recovered.job["dry_run"])
+        self.assertEqual("preview", recovered.job["operation"])
+        rows = self.PLAN["repositories"]
+        plan = dict(self.PLAN, repositories=[dict(rows[0], repo="library", catalog_keys=["library"]), *rows])
+        with mock.patch.object(worker, "build_plan", return_value=plan), \
+                mock.patch.object(worker, "execute_candidate") as execute:
+            recovered.run_once()
+        execute.assert_not_called()
+        self.assertEqual("awaiting-stage", recovered.job["status"])
+        self.assertEqual(["library", "test"], [item["repo"] for item in recovered.job["steps"]])
+        stale = dict(actor=MANAGER, action="stage", job=original, overrides={})
+        self.assertEqual(409, recovered.accept(stale)["status"])
+
     def test_restart_reuses_exact_dispatch_state_and_progress_is_public(self):
         self.preview()
         self.assertEqual(409, self.action("promote")["status"])
