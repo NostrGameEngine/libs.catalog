@@ -9,7 +9,7 @@ publisher_name = "Build NGE"
 branch = "next2"
 audit_catalog = true
 # These projects ship in the same train without providing a build dependency of the engine.
-additional_repositories = ["meshoptimizer4j"]
+additional_repositories = ["box3d4j", "meshoptimizer4j", "ngegl"]
 catalog_keys = ["ngengine"]
 pin_keys = ["angle", "basisUniversal", "box2d4j", "imagewebp", "libjglios", "mokavm", "nanosvgChicoryJava",
     "ngePlatform", "nostr4j", "nostrads", "stbImage", "stbTruetype"]
@@ -46,6 +46,32 @@ artifacts = ["org.ngengine:nge-platform-common", "org.ngengine:nge-platform-jvm"
     "org.ngengine:nge-platform-teavm", "org.ngengine:nge-platform-json-lib"]
 # MokaVM is used only for the two affected WasmGC verification suites.
 depends_on = ["libdatachannel-java", "libJGLIOS", "mokavm", "saferalloc"]
+
+[repositories.box3d4j]
+publisher = "github-release"
+publisher_workflow = "ci.yml"
+publisher_name = "Build, Test and Publish"
+branch = "master"
+seed_version = "0.1.0-mixed"
+catalog_keys = ["box3d4j"]
+artifacts = ["org.ngengine:box3d4j", "org.ngengine:box3d4j-solver-scalar"]
+
+[repositories.ngegl]
+publisher = "github-release"
+publisher_workflow = "renderer.yml"
+publisher_name = "NGEGL Maven bundles"
+branch = "master"
+seed_version = "0.1.0"
+catalog_keys = ["ngegl"]
+artifacts = [
+    "org.ngengine:ngegl-natives", "org.ngengine:ngegl-pcxr-natives",
+    "org.ngengine:ngegl-natives:jar:natives-linux", "org.ngengine:ngegl-natives:jar:natives-linux-arm64",
+    "org.ngengine:ngegl-natives:jar:natives-windows", "org.ngengine:ngegl-natives:jar:natives-windows-arm64",
+    "org.ngengine:ngegl-natives:jar:natives-macos", "org.ngengine:ngegl-natives:jar:natives-macos-arm64",
+    "org.ngengine:ngegl-pcxr-natives:jar:natives-linux", "org.ngengine:ngegl-pcxr-natives:jar:natives-windows",
+    "org.ngengine:ngegl-android:aar", "org.ngengine:ngegl-ios",
+    "org.ngengine.xr:xr-openxr", "org.ngengine.xr:xr-android:aar",
+]
 
 [repositories.meshoptimizer4j]
 publisher = "github-release"

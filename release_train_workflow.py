@@ -22,6 +22,12 @@ MANIFEST = Path(__file__).with_name("release-train.toml")
 MANUAL_VERSION = re.compile(r"(?:[0-9]{4}-[0-9]{2}-[0-9]{2}|[0-9]+(?:\.[0-9]+)*(?:[.-]nge[0-9]+)?)", re.I)
 
 
+def valid_manual_version(repo, version):
+    # Box3D publishes its mixed-precision variant with the suffix in the Maven version.
+    return bool(MANUAL_VERSION.fullmatch(version) or
+                (repo == "box3d4j" and re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+-mixed", version)))
+
+
 def validated_request(environ, *, recording=False):
     repo = environ["RELEASE_REPOSITORY"]
     definition = load_manifest(MANIFEST)["repositories"].get(repo)
@@ -36,7 +42,7 @@ def validated_request(environ, *, recording=False):
     if manual_tag:
         if not recording or environ.get("RELEASE_TRAIN_ID") or environ.get("CATALOG_SHA"):
             raise TrainError("Manual receipts are only valid for catalog recording without train metadata")
-        if manual_tag not in (version, "v" + version) or len(version) > 64 or not MANUAL_VERSION.fullmatch(version):
+        if manual_tag not in (version, "v" + version) or len(version) > 64 or not valid_manual_version(repo, version):
             raise TrainError("Invalid stable manual release tag")
         return repo, definition, dict(manual_tag=manual_tag, version=version, source_sha=environ["SOURCE_SHA"])
     release_id = environ["RELEASE_TRAIN_ID"]
@@ -340,7 +346,7 @@ def notify_catalog():
             raise TrainError(f"{repo}: invalid release train metadata")
         inputs.update(train_id=marker[1], catalog_sha=marker[2])
     else:
-        if len(version) > 64 or not MANUAL_VERSION.fullmatch(version):
+        if len(version) > 64 or not valid_manual_version(repo, version):
             return
         inputs["manual_tag"] = tag
     token = os.environ.get("RELEASE_CATALOG_REPORT_TOKEN")

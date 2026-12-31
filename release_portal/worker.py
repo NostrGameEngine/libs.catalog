@@ -89,6 +89,10 @@ class Scheduler:
                 self.job.update(status="queued", updated=now(), message="Resuming the existing release")
                 self.job["resumed_by"] = data["actor"]
             elif action == "preview":
+                if self.allow_engine and not data["dry_run"]:
+                    branch = self.config["repositories"][self.config["root"]]["branch"]
+                    if data["branch"] != branch:
+                        return {"error": f"Use {branch} for engine releases; other branches are dry-run only", "status": 400}
                 if self.can_resume() or (self.job and self.job["status"] in REVIEW):
                     return {"error": "Resolve or cancel the current release first", "status": 409}
                 order = order_repositories(self.config["repositories"], self.config["root"])

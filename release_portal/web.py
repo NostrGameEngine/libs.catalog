@@ -74,12 +74,14 @@ def create_app(settings=None):
                       SESSION_REFRESH_EACH_REQUEST=False, TRUSTED_HOSTS=[authority.hostname],
                       MAX_CONTENT_LENGTH=10000, MAX_FORM_MEMORY_SIZE=10000, MAX_FORM_PARTS=12)
     allowed = settings.get("allowed", frozenset())
-    repositories = manifest()["repositories"]
+    config = manifest()
+    repositories = config["repositories"]
+    release_branch = repositories[config["root"]]["branch"]
     callback = origin + "/auth/callback"
     public_cache = dict(next_check=0, latest=None)
     public_fetch_lock = threading.Lock()
     login_slots = threading.BoundedSemaphore(2)
-    branch_cache = dict(next_check=0, branches=("master",))
+    branch_cache = dict(next_check=0, branches=(release_branch,))
 
     def branches():
         if branch_cache["next_check"] <= time.monotonic() and public_fetch_lock.acquire(blocking=False):
@@ -87,7 +89,7 @@ def create_app(settings=None):
                 branch_cache["next_check"] = time.monotonic() + 120
                 names = {row["name"] for row in github_json(ENGINE_BRANCHES) if engine_branch(row.get("name"))}
                 if names:
-                    branch_cache["branches"] = sorted(names, key=lambda name: (name != "master", name))
+                    branch_cache["branches"] = sorted(names, key=lambda name: (name != release_branch, name))
             except (OSError, ValueError, KeyError, TypeError):
                 app.logger.warning("Could not load engine branches")
             finally:
@@ -228,7 +230,7 @@ def create_app(settings=None):
     @app.post("/release")
     def release():
         actor = authorize_post()
-        branch = request.form.get("branch", "master")
+        branch = request.form.get("branch", release_branch)
         if branch not in branches():
             abort(400, "Choose an available engine branch")
         return dispatch(dict(actor=actor, action="preview", branch=branch, dry_run=request.form.get("dry_run") == "yes"))

@@ -102,6 +102,13 @@ class ReleaseReceiptTest(unittest.TestCase):
             request = dict(self.request, MANUAL_TAG=version, RELEASE_VERSION=version)
             self.assertEqual(version, validated_request(request, recording=True)[2]["version"])
 
+    def test_only_box3d_accepts_manual_mixed_precision_receipts(self):
+        request = dict(self.request, MANUAL_TAG="v0.1.0-mixed", RELEASE_VERSION="0.1.0-mixed")
+        with self.assertRaises(TrainError):
+            validated_request(request, recording=True)
+        request["RELEASE_REPOSITORY"] = "box3d4j"
+        self.assertEqual("0.1.0-mixed", validated_request(request, recording=True)[2]["version"])
+
     def test_manual_recorder_waits_for_artifacts_and_writes_only_the_declared_pin(self):
         publication = validated_request(self.request, recording=True)
         with mock.patch.object(workflow, "api", side_effect=[self.release, self.file]) as read, \
@@ -402,6 +409,32 @@ class ReleasePlanTest(unittest.TestCase):
         versions = tomllib.loads(updated)["versions"]
         self.assertEqual("99.0.0", versions[name])
         self.assertEqual(catalog["versions"][name + "Snapshot"], versions[name + "Snapshot"])
+
+    def test_box3d_and_ngegl_ship_once_without_becoming_engine_dependencies(self):
+        manifest = load_manifest(Path(__file__).with_name("release-train.toml"))
+        repositories = manifest["repositories"]
+        root = manifest["root"]
+        order = order_repositories(repositories, root)
+        self.assertEqual(set(repositories), set(order))
+        source = Path(__file__).with_name("libs.versions.toml").read_text()
+        catalog = tomllib.loads(source)
+        for repo, count in (("box3d4j", 2), ("ngegl", 14)):
+            with self.subTest(repo=repo):
+                definition = repositories[repo]
+                self.assertEqual(1, order.count(repo))
+                self.assertLess(order.index(repo), order.index(root))
+                self.assertNotIn(repo, repositories[root]["depends_on"])
+                self.assertNotIn(repo, catalog_pin_bindings(repositories[root]))
+                self.assertEqual(count, len(set(definition["artifacts"])))
+                modules = {":".join(a.split(":")[:2]) for a in definition["artifacts"]}
+                for key in (repo, repo + "Snapshot"):
+                    published = {entry["module"] for entry in catalog["libraries"].values()
+                                 if isinstance(entry, dict) and entry.get("version", {}).get("ref") == key}
+                    self.assertEqual(modules, published)
+                seed = definition["seed_version"]
+                updated = tomllib.loads(update_versions(source, definition["catalog_keys"], seed))
+                self.assertEqual(seed, updated["versions"][repo])
+                self.assertEqual(seed + "-SNAPSHOT", updated["versions"][repo + "Snapshot"])
 
     def test_first_candidate_does_not_block_unrelated_direct_releases(self):
         library = dict(branch="main", artifacts=["org.ngengine:library"], catalog_keys=["library"],

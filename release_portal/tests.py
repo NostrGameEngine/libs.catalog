@@ -189,6 +189,12 @@ class SchedulerTest(unittest.TestCase):
         self.assertNotIn("actor", view)
         self.assertNotIn("overrides", view)
 
+    def test_live_engine_release_requires_the_train_branch(self):
+        config = {"root": "engine", "repositories": {"engine": {"branch": "next2"}}}
+        service = worker.Scheduler(self.private, self.public, {MANAGER}, True, config, allow_engine=True)
+        self.assertEqual(400, service.accept(dict(self.request, dry_run=False))["status"])
+        self.assertEqual(202, service.accept(dict(self.request, branch="next2", dry_run=False))["status"])
+
     def test_new_repository_requires_review_of_a_fresh_preview(self):
         self.preview()
         original = self.service.job["id"]
